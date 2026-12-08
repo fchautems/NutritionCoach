@@ -1,3 +1,18 @@
+# Reprise prioritaire — lot nocturne du 8–9 décembre 2026
+
+État vérifié le 2026-12-08, passage 1/3 terminé. Le corps historique ci-dessous est ancien et ne doit pas servir de base de livraison.
+
+- Base : PR Android #21 ouverte, brouillon, `feat/galerie-photo-native`, commit `f4a87baca396a00f7f33b2add72bbb3767e81216`. Version native déclarée : 1.0.2, code 20.
+- Canal courant : `ui-stable`, UI 25, protocole 2, tête `b958ea61cfd7e098033fd30b85075fabc3460ae0`. SHA-256 HTML et signature ECDSA vérifiés avec la clé publique Android ; HTML identique à la PR. Ne pas reprendre `ui-channel`.
+- Candidat distinct : `work/night-2026-12-08-basis`. Aucun changement produit au passage 1 ; quatre tests ajoutés, dont trois régressions reproduites explicitement marquées TODO.
+- Contrôles : 62/62 tests DOM initiaux réussis ; après ajout, 63 réussis, 3 TODO en échec attendu, aucun autre échec. Pont Android et réponses IA simulés, photo factice, aucune API payante ni donnée réelle.
+- Défauts confirmés : libellé de base perdu à la relecture JSON (quiche mémorisée et photo) ; note ancienne « 160 g, portion mémorisée » encore présente après correction à 80 g. Zéro protéines et fibres inconnues conservés séparément après sauvegarde/réouverture/correction.
+- Reprise détaillée et limites : `docs/NIGHT_BATCH_2026-12-08.md`.
+- Prochaine action (passage 2) : petit correctif d’interface honnête à partir de la note conservée, sans déduire une provenance photo/OSAV ni un poids mesuré ; invalider un repère devenu faux après édition ; convertir les TODO en tests ordinaires puis exécuter la suite.
+- Passage 3 : parcours mobile, journal, catalogue mémorisé et sauvegarde unique ; bilan privé unique puis arrêter le lot. Aucune fusion, publication stable, livraison APK, ni cadence hebdomadaire.
+
+---
+
 # NutritionCoach — état du projet
 
 Dernière mise à jour : 2026-11-25

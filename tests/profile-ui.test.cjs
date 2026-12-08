@@ -1884,3 +1884,89 @@ test('la base d’un résultat IA est distinguée du catalogue et l’annotation
     assert.match(calls[0][1],/repère visible/);
     assert.match(app.field('draft-analysis-result').querySelector('.nutrition-basis').textContent,/d’après la photo/);
 });
+
+// Night batch, passage 1: JSON round trips deliberately create fresh Android objects.
+// TODOs express the intended UI contract; they must become ordinary tests in passage 2.
+function nightRoundTrip(t, {remembered = false} = {}) {
+    const journal = [];
+    const capture = {
+        captureMealPhoto(){}, pickMealPhoto(){}, deletePhotoMeal:()=>true,
+        photoMealsForDay:()=>JSON.stringify(journal), savePhotoMeal:()=>false,
+        saveAnalyzedMeal(id,date,time,note,photo,json) {
+            const row={id:id || 'synthetic-night',date,time,note,photo,nutrition:JSON.parse(json)};
+            const index=journal.findIndex(x=>x.id===row.id);
+            if(index<0) journal.push(row); else journal[index]=row;
+            return true;
+        },
+        supportsMealAnalysis:()=>true,hasApiKey:()=>true,
+        analyzeMeal:(...args)=>calls.push(args),
+        personalFoods:()=>JSON.stringify(remembered ? {
+            quiche:{name:'Quiche aux épinards',category:'plats',portion:160,per100g:{kcal:200,proteines:0,fibres:null}}
+        } : {})
+    };
+    const calls=[];
+    const app=openApp(t,{capture});
+    if(remembered) {
+        app.fill('draft-note','Quiche aux épinards');
+        app.click('draft-analyze');
+    } else {
+        app.document.defaultView.NutritionHost.captureMealPhoto=n=>
+            app.photo({request:n,status:'ready',photo:'data:image/jpeg;base64,YWJj'});
+        app.click('draft-camera'); app.click('draft-analyze');
+        const win=app.document.defaultView;
+        win.dispatchEvent(new win.CustomEvent('nutrition-analysis',{detail:{request:calls[0][0],status:'ok',
+            result:{aliments:[{aliment:'Quiche aux épinards',categorie:'plats',grammes:160,kcal:320,proteines:0,fibres:null}],note:''}}}));
+    }
+    assert.ok(app.field('draft-analysis-result').querySelector('.nutrition-basis'));
+    app.submit('draft-form');
+    const reopened=openApp(t,{capture});
+    reopened.field('photo-log').querySelector('button').click();
+    return {app:reopened,journal,calls};
+}
+
+test('nuit : quiche mémorisée, le repère reste visible après sauvegarde JSON et crayon',
+    {todo:'UI 25 perd la WeakMap ; rétablir seulement les faits de la note conservée'},t=>{
+    const {app,journal,calls}=nightRoundTrip(t,{remembered:true});
+    assert.match(journal[0].nutrition.note,/Origine des valeurs non enregistrée/);
+    assert.equal(calls.length,0);
+    const basis=app.field('draft-analysis-result').querySelector('.nutrition-basis');
+    assert.ok(basis,'repère visible après relecture Android');
+    assert.match(basis.textContent,/100 g/);
+    assert.doesNotMatch(basis.textContent,/OSAV|mesuré|d’après la photo/);
+});
+
+test('nuit : photo sauvegardée, réouverture honnête sans provenance inventée',
+    {todo:'UI 25 ne conserve pas la provenance par aliment ; afficher explicitement la limite'},t=>{
+    const {app,journal,calls}=nightRoundTrip(t);
+    assert.equal(journal[0].nutrition.note,'');
+    assert.equal(calls.length,1);
+    const basis=app.field('draft-analysis-result').querySelector('.nutrition-basis');
+    assert.ok(basis,'origine inconnue explicite après relecture Android');
+    assert.doesNotMatch(basis.textContent,/d’après la photo|poids mesuré|OSAV/);
+});
+
+test('nuit : sauvegarde JSON conserve zéro, inconnue et valeurs de la quiche',t=>{
+    const {app,journal}=nightRoundTrip(t);
+    app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
+    assert.equal(app.field('food-value-proteines').value,'0');
+    assert.equal(app.field('food-value-fibres').value,'');
+    app.fill('food-value-grammes','80');
+    assert.equal(app.field('food-value-kcal').value,'160');
+    assert.equal(app.field('food-value-proteines').value,'0');
+    assert.equal(app.field('food-value-fibres').value,'');
+    app.submit('food-edit-form'); app.submit('draft-form');
+    const row=journal[0].nutrition.aliments[0];
+    assert.equal(row.grammes,80); assert.equal(row.kcal,160);
+    assert.equal(row.proteines,0); assert.equal(row.fibres,null);
+    assert.equal(journal.length,1);
+});
+
+test('nuit : une ancienne note mémorisée ne devient pas un faux repère après édition',
+    {todo:'La note conservée doit être invalidée quand ses quantités changent'},t=>{
+    const {app,journal}=nightRoundTrip(t,{remembered:true});
+    app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
+    app.fill('food-value-grammes','80');
+    app.submit('food-edit-form'); app.submit('draft-form');
+    assert.equal(journal[0].nutrition.aliments[0].grammes,80);
+    assert.doesNotMatch(journal[0].nutrition.note,/160 g|320 kcal/);
+});
