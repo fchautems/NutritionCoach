@@ -219,11 +219,30 @@ button.shutter svg { width:2rem; height:2rem; }
 #draft-image { display:block; width:100%; max-height:15rem; object-fit:contain; margin:.6rem 0; border-radius:.7rem; }
 #capture-card details { margin:.6rem 0; }
 #draft-add:disabled { opacity:.55; }
-.nutrition-food-row { display:flex; align-items:center; justify-content:space-between; gap:.6rem; padding:.45rem 0; }
+#draft-analysis-status:not([hidden]) { margin:.55rem 0 .4rem; }
+#draft-analysis-result:not([hidden]) { margin:.65rem 0 .45rem; }
+.nutrition-overview { padding:.85rem; color:var(--deep); background:#edf1f8; border-radius:1rem; }
+.nutrition-energy { font-size:1.45rem; line-height:1.15; display:block; }
+.nutrition-energy small { display:block; margin-top:.2rem; font-size:.82rem; font-weight:600; color:var(--muted); }
+.nutrition-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.4rem; margin:.7rem 0 0; }
+.nutrition-grid span { display:block; padding:.42rem .48rem; background:var(--surface); border-radius:.55rem; }
+.nutrition-grid small,.nutrition-grid strong { display:block; }
+.nutrition-grid small { color:var(--muted); font-size:.78rem; }
+.nutrition-grid strong { font-size:.9rem; overflow-wrap:anywhere; }
+.nutrition-food-row { display:flex; align-items:center; justify-content:space-between; gap:.6rem; padding:.2rem .45rem .2rem .6rem; }
+.nutrition-food-row + .nutrition-food-row { border-top:1px solid var(--edge); }
 .nutrition-food-row small { display:block; color:var(--muted); }
-#food-edit-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.55rem; }
-#food-edit-fields input { min-width:0; width:100%; box-sizing:border-box; }
-#draft-analysis-result h4 { margin:.8rem 0 .1rem; }
+.nutrition-food-row > div { min-width:0; overflow-wrap:anywhere; }
+.nutrition-food-row button { flex:none; width:2.85rem; min-height:2.85rem; box-shadow:none; }
+.nutrition-food-row svg { width:1.2rem; height:1.2rem; }
+.nutrition-food-group { border:1px solid var(--edge); border-radius:.7rem; overflow:hidden; }
+#draft-analysis-result h3 { margin:.85rem 0 .2rem; font-size:.88rem; color:var(--deep); }
+#food-edit { width:min(100% - 1.1rem, 32rem); max-height:88vh; padding:1.05rem; }
+#food-edit-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-top:.65rem; }
+#food-edit-fields,#food-edit-extras-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 .55rem; }
+#food-edit-fields input,#food-edit-extras-fields input { min-width:0; width:100%; box-sizing:border-box; }
+#food-edit-extras { margin:.65rem 0; }
+#draft-add-food { color:var(--deep); }
 .photo-log { display:grid; gap:.5rem; margin:.6rem 0; }
 .photo-log button { width:100%; display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:.55rem; text-align:left; }
 .photo-log img { width:3rem; height:3rem; object-fit:cover; border-radius:.5rem; }
@@ -499,7 +518,7 @@ button.shutter svg { width:2rem; height:2rem; }
                 <details id="draft-time-details"><summary>Heure</summary><label for="draft-time">Heure du repas</label><input id="draft-time" type="time" required></details>
                 <div id="draft-analysis" hidden>
                     <button id="draft-analyze" type="button" aria-describedby="draft-analysis-hint">Analyser</button>
-                    <p id="draft-analysis-hint" class="hint">La photo ou le texte est envoyé à OpenAI pour l’analyse. Un seul essai automatique par nouveau repas.</p>
+                    <p id="draft-analysis-hint" class="hint">Analyse automatique via OpenAI. Un seul envoi par nouveau repas.</p>
                     <p id="draft-analysis-status" class="hint" role="status" hidden></p>
                     <div id="draft-analysis-result" aria-live="polite" hidden></div>
                 </div>
@@ -620,10 +639,13 @@ button.shutter svg { width:2rem; height:2rem; }
         <select id="food-edit-category"></select>
         <p class="hint">Valeurs pour la portion. Une case vide reste inconnue.</p>
         <div id="food-edit-fields"></div>
+        <details id="food-edit-extras"><summary>Sucres, saturés et sel</summary><div id="food-edit-extras-fields"></div></details>
         <p id="food-edit-feedback" class="hint" role="status" hidden></p>
         <button type="submit" class="primary">Valider</button>
-        <button id="food-edit-cancel" type="button">Annuler</button>
-        <button id="food-edit-delete" type="button">Supprimer la ligne</button>
+        <div id="food-edit-actions">
+            <button id="food-edit-cancel" type="button">Annuler</button>
+            <button id="food-edit-delete" type="button">Supprimer la ligne</button>
+        </div>
     </form>
 </dialog>
 
@@ -1286,12 +1308,12 @@ function nutritionTotals(rows, fields) {
         return {key, count: known.length, sum: known.reduce((a, b) => a + b, 0), size: rows.length};
     });
 }
+function nutritionValue({key, count, sum, size}) {
+    return count ? (count < size ? '≥ ' : '≈ ') + formatNutrition.format(sum) + ' ' + amounts[key][1] : '—';
+}
 function nutritionText(values, calorieLabel = false) {
-    return values.map(({key, count, sum, size}) => {
-        const [label, unit] = amounts[key];
-        const value = count ? (count < size ? '≥ ' : '≈ ') + formatNutrition.format(sum) + ' ' + unit : '—';
-        return (calorieLabel && key === 'kcal' ? 'Total estimé' : label) + ' : ' + value;
-    }).join(' · ');
+    return values.map(value => (calorieLabel && value.key === 'kcal' ? 'Total estimé' : amounts[value.key][0])
+        + ' : ' + nutritionValue(value)).join(' · ');
 }
 function drawNutrition() {
     const output = byId('draft-analysis-result');
@@ -1299,12 +1321,36 @@ function drawNutrition() {
     output.replaceChildren();
     output.hidden = !foods.length;
     if (!foods.length) return;
+    const [energy, ...macros] = nutritionTotals(foods, ['kcal', ...macroNames]);
+    const overview = document.createElement('div');
+    overview.className = 'nutrition-overview';
+    const total = document.createElement('strong');
+    total.className = 'nutrition-energy';
+    total.textContent = nutritionValue(energy);
+    const annotation = document.createElement('small');
+    annotation.textContent = energy.count < energy.size ? 'Estimation partielle' : 'Total estimé';
+    total.append(annotation);
+    const stats = document.createElement('div');
+    stats.className = 'nutrition-grid';
+    macros.forEach(value => {
+        const cell = document.createElement('span');
+        const label = document.createElement('small');
+        label.textContent = amounts[value.key][0] + ' : ';
+        const number = document.createElement('strong');
+        number.textContent = nutritionValue(value);
+        cell.append(label, number);
+        stats.append(cell);
+    });
+    overview.append(total, stats);
+    output.append(overview);
     for (const [cat, label] of Object.entries(nutritionCategories)) {
         const matches = foods.map((food, i) => [food, i]).filter(([food]) => (food.categorie || 'autres') === cat);
         if (!matches.length) continue;
-        const heading = document.createElement('h4');
+        const heading = document.createElement('h3');
         heading.textContent = label;
-        output.append(heading);
+        const group = document.createElement('div');
+        group.className = 'nutrition-food-group';
+        output.append(heading, group);
         for (const [item, i] of matches) {
             const row = document.createElement('div');
             row.className = 'nutrition-food-row';
@@ -1322,29 +1368,34 @@ function drawNutrition() {
                 const edit = document.createElement('button');
                 edit.type = 'button';
                 edit.className = 'icon-button';
-                edit.textContent = '✎';
+                const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
+                svg.setAttribute('viewBox','0 0 24 24');
+                svg.setAttribute('aria-hidden','true');
+                const path = document.createElementNS(svg.namespaceURI,'path');
+                path.setAttribute('d','m15 5 4 4M4 20l4.5-1 12-12a2.8 2.8 0 0 0-4-4l-12 12L4 20Z');
+                path.setAttribute('fill','none'); path.setAttribute('stroke','currentColor'); path.setAttribute('stroke-width','1.8');
+                svg.append(path); edit.append(svg);
                 edit.setAttribute('aria-label', 'Modifier ' + item.aliment);
                 edit.addEventListener('click', () => openFoodEdit(i));
                 row.append(edit);
             }
-            output.append(row);
+            group.append(row);
         }
     }
-    const totals = document.createElement('p');
-    totals.className = 'hint';
-    totals.textContent = nutritionText(nutritionTotals(foods, ['kcal', ...macroNames]), true);
-    output.append(totals);
     const details = document.createElement('details');
     const title = document.createElement('summary');
-    title.textContent = 'Sucres, saturés et sel';
-    details.append(title, nutritionText(nutritionTotals(foods, ['sucres', 'satures', 'sel'])));
-    output.append(details);
+    title.textContent = 'Plus de détails';
+    const extra = document.createElement('p');
+    extra.className = 'hint';
+    extra.textContent = nutritionText(nutritionTotals(foods, ['sucres', 'satures', 'sel']));
+    details.append(title, extra);
     if (draftNutrition.note) {
         const hint = document.createElement('p');
         hint.className = 'hint';
         hint.textContent = draftNutrition.note;
-        output.append(hint);
+        details.append(hint);
     }
+    output.append(details);
 }
 for (const [value, label] of Object.entries(nutritionCategories)) {
     const option = document.createElement('option'); option.value = value; option.textContent = label;
@@ -1355,7 +1406,8 @@ const foodFields = Object.fromEntries(Object.entries(amounts).map(([key, [name, 
     wrapper.textContent = name + ' (' + unit + ')';
     input.id = 'food-value-' + key;
     input.type = 'number'; input.min = 0; input.max = max; input.step = 'any'; input.inputMode = 'decimal';
-    wrapper.append(input); byId('food-edit-fields').append(wrapper);
+    wrapper.append(input);
+    byId(['sucres','satures','sel'].includes(key) ? 'food-edit-extras-fields' : 'food-edit-fields').append(wrapper);
     return [key, input];
 }));
 let editorOriginal = null, editorTouched = new Set();
@@ -1375,6 +1427,7 @@ function openFoodEdit(i) {
     byId('food-edit-category').value = editorOriginal?.categorie || 'autres';
     for (const [key, field] of Object.entries(foodFields)) field.value = editorOriginal?.[key] ?? '';
     byId('food-edit-delete').hidden = !editorOriginal;
+    byId('food-edit-extras').open = false;
     message('food-edit-feedback', '');
     byId('food-edit').showModal();
 }
@@ -1430,6 +1483,7 @@ function updateDraft() {
     byId('draft-add-food').hidden = !nutritionSupported;
     byId('draft-add-food').disabled = (draftNutrition?.aliments.length || 0) >= 16;
     byId('draft-analysis').hidden = !analysisSupported;
+    byId('draft-analysis-hint').hidden = !!draftNutrition?.aliments.length;
     byId('draft-analyze').disabled = !input || draftPending !== null || pendingAnalysis !== null;
     byId('draft-image').hidden = byId('draft-remove-image').hidden = !draftPic;
     if (draftPic) byId('draft-image').src = draftPic;
@@ -1569,6 +1623,7 @@ window.addEventListener('nutrition-analysis', ({detail}) => {
         note: detail.result.note || ''};
     message('draft-analysis-status', 'Estimation IA · à vérifier');
     drawNutrition();
+    updateDraft();
 });
 window.addEventListener('nutrition-photo', ({detail}) => {
     if (screen !== 'today' || detail?.request !== draftPending) return;
