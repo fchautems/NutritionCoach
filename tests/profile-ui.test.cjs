@@ -1400,7 +1400,7 @@ test('une correction hors base envoie seulement le nom et le poids, puis remplac
     app.submit('food-edit-form');
     app.submit('food-edit-form');
     assert.equal(calls.length,2,'double validation must not start a second request');
-    assert.match(calls[1][1], /Aliment unique.*Bouteffa/);
+    assert.match(calls[1][1], /Aliment unique.*Boutefas/);
     assert.match(calls[1][1], /120 g/);
     assert.doesNotMatch(calls[1][1], /repas privé|Pommes de terre/);
     assert.equal(calls[1][2],'');
@@ -1514,4 +1514,66 @@ test('une réponse ambiguë à plusieurs lignes ne se substitue pas à l’alime
     assert.match(app.text('draft-analysis-result'), /Pain complet/);
     assert.match(app.text('food-edit-feedback'), /Estimation indisponible/);
     assert.equal(calls.length, 1);
+});
+
+function photoFondue(t, note, aliments) {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.document.defaultView.NutritionHost.captureMealPhoto = n =>
+        app.photo({request:n,status:'ready',photo:'data:image/jpeg;base64,YWJj'});
+    if (note) app.fill('draft-note',note);
+    app.click('draft-camera');
+    app.click('draft-analyze');
+    result(calls[0][0],'ok',aliments);
+    return {app,calls,pick};
+}
+const fondueFixture = () => [
+    {aliment:'Pain (morceaux pour la fondue)',categorie:'feculents',grammes:120,kcal:320,glucides:76},
+    {aliment:'Fondue au fromage',categorie:'plats',grammes:350,kcal:850,proteines:40,lipides:69,fibres:null}
+];
+test('capture réelle rejouée : les 350 g de fondue sont ramenés à un repère individuel, pas le pain', t => {
+    const {app,calls,pick} = photoFondue(t,'',fondueFixture());
+    assert.match(app.text('draft-analysis-status'), /portion individuelle par défaut/);
+    assert.match(app.text('draft-analysis-result'), /757 kcal/);
+    pick('Fondue au fromage');
+    assert.equal(app.field('food-value-grammes').value,'180');
+    assert.equal(app.field('food-value-kcal').value,'437');
+    assert.equal(app.field('food-value-lipides').value,'35.49');
+    assert.equal(app.field('food-value-fibres').value,'');
+    app.click('food-edit-cancel');
+    pick('Pain (morceaux pour la fondue)');
+    assert.equal(app.field('food-value-grammes').value,'120');
+    assert.equal(app.field('food-value-kcal').value,'320');
+    assert.equal(calls.length,1);
+});
+test('un poids explicitement donné n’est pas plafonné par le repère individuel', t => {
+    const {app,calls,pick} = photoFondue(t,'350 g de fondue au fromage, 120 g de pain',fondueFixture());
+    pick('Fondue au fromage');
+    assert.equal(app.field('food-value-grammes').value,'350');
+    assert.equal(calls.length,1);
+});
+test('fondue chinoise, petite portion et plats ambigus restent hors du garde-fou', t => {
+    const items = fondueFixture();
+    items[1].aliment='Fondue chinoise';
+    items.push({aliment:'Fondue moitié-moitié, préparée',categorie:'plats',grammes:150,kcal:438});
+    items.push({aliment:'Fondue au fromage et pain',categorie:'plats',grammes:350,kcal:950});
+    const {app,pick} = photoFondue(t,'',items);
+    for (const [label,weight] of [['Fondue chinoise','350'],['Fondue moitié-moitié, préparée','150'],
+        ['Fondue au fromage et pain','350']]) {
+        pick(label);
+        assert.equal(app.field('food-value-grammes').value,weight);
+        app.click('food-edit-cancel');
+    }
+});
+
+test('Bouteffa en texte libre est explicité dans le même appel, poids et accompagnement préservés', t => {
+    const {app,calls,result} = foodApiApp(t);
+    app.fill('draft-note','Bouteffa 120 g et pommes de terre');
+    app.click('draft-analyze');
+    assert.equal(calls.length,1);
+    assert.match(calls[0][1],/Boutefas \(charcuterie vaudoise et fribourgeoise de porc fumé, consommée cuite\) 120 g et pommes de terre/);
+    assert.equal(calls[0][2],'');
+    assert.equal(app.field('draft-note').value,'Bouteffa 120 g et pommes de terre');
+    result(calls[0][0],'ok',[]);
+    assert.match(app.text('draft-analysis-status'),/L’IA n’a rien reconnu/);
+    assert.equal(calls.length,1,'no paid retry on empty response');
 });

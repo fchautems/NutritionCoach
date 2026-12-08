@@ -1306,7 +1306,7 @@ const amounts = {
 };
 const macroNames = ['proteines', 'glucides', 'lipides', 'fibres'];
 const formatNutrition = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 1});
-let analysisSerial = 0, pendingAnalysis = null, draftNutrition = null, editorIndex = -1;
+let analysisSerial = 0, pendingAnalysis = null, photoOnlyAnalysis = false, draftNutrition = null, editorIndex = -1;
 let analysisTimer = null, draftAutoUsed = false, savedPhotoRows = [];
 function stopAnalysisTimer() { clearTimeout(analysisTimer); analysisTimer = null; }
 function clearAnalysis() {
@@ -2680,7 +2680,7 @@ const osavFoodCatalogue = [
 [1265,"Suze (20 vol%)","","boissons",168,0,15.4,0,0,15.4,null,null]
 ];
 const shortFoods = new Map(foods.flatMap(food => food.states.map((weighing, index) =>
-    [weighing.id, {label:portionLabel(food, weighing), portion:weighing.portion, index}])));
+    [weighing.id, {label:portionLabel(food, weighing), portion:weighing.portion, presets:weighing.presets, index}])));
 const nutrientKeys = ['kcal','proteines','glucides','lipides','fibres','sucres','satures','sel'];
 const foodTokens = value => searchKey(value).split(' ').filter(word =>
     word && !['a','au','aux','de','des','du','d','l','le','la','les','en'].includes(word));
@@ -2958,7 +2958,7 @@ byId('food-edit-form').addEventListener('submit', event => {
             // Data for a single food, not the whole draft nor its picture.
             const portion = result.grammes === null ? 'une portion individuelle habituelle' : result.grammes + ' g';
             try {
-                host.analyzeMeal(request, 'Aliment unique : ' + JSON.stringify(result.aliment) +
+                host.analyzeMeal(request, 'Aliment unique : ' + JSON.stringify(enrichedFoodText(result.aliment)) +
                     '\nPortion consommée : ' + portion + '.', '');
             } catch (_) { finishFoodEditEstimate({request, status:'error'}); }
             return;
@@ -3082,6 +3082,15 @@ byId('draft-form').addEventListener('submit', event => {
     message('draft-status', edit ? 'Repas modifié.' : 'Repas ajouté.');
     byId('photo-log').querySelector('button')?.focus();
 });
+// Identification only, not a nutritional record. Source: OFAG, cahier des charges Boutefas AOP.
+function enrichedFoodText(text) {
+    let described = false;
+    return text.replace(/\bboutef(?:f)?as?\b/gi, () => {
+        if (described) return 'Boutefas';
+        described = true;
+        return 'Boutefas (charcuterie vaudoise et fribourgeoise de porc fumé, consommée cuite)';
+    });
+}
 function analyzeDraftNow() {
     if (!analysisSupported || screen !== 'today' || document.hidden || byId('draft-analyze').disabled) return;
     stopAnalysisTimer();
@@ -3090,11 +3099,13 @@ function analyzeDraftNow() {
     updateDraft();
     message('draft-analysis-status', 'Analyse en cours…');
     const note = byId('draft-note').value.trim();
+    photoOnlyAnalysis = Boolean(draftPic) && !note;
     // The Android bridge sends text as meal context, separate from the image.
     const portionContext = 'Contexte du repas photographié : quantité consommée par une personne, non le volume du plat partagé. '
         + 'Sans poids indiqué ni repère fiable, portion individuelle habituelle, poids approximatif. '
         + 'Les quantités explicitement indiquées prévalent.';
-    const text = draftPic ? portionContext + (note ? '\nDescription et quantités : ' + note : '') : note;
+    const mealText = enrichedFoodText(note);
+    const text = draftPic ? portionContext + (mealText ? '\nDescription et quantités : ' + mealText : '') : mealText;
     host.analyzeMeal(pendingAnalysis, text, draftPic);
 }
 function scheduleAutoAnalysis() {
@@ -3104,6 +3115,26 @@ function scheduleAutoAnalysis() {
     analysisTimer = setTimeout(analyzeDraftNow, 3000);
 }
 byId('draft-analyze').addEventListener('click', analyzeDraftNow);
+// A caquelon alone provides no reliable measure of the eater's share.
+// Use the existing catalogue portion for a large, unweighted cheese fondue;
+// do not apply this to another fondue, the bread, or any described meal.
+function useIndividualFonduePortion(foods, photoOnly) {
+    if (!photoOnly) return false;
+    const reference = shortFoods.get(1475);
+    const serving = reference?.portion;
+    if (!Number.isFinite(serving) || serving <= 0) return false;
+    const rows = foods.filter(row => /^fondue (?:au fromage|moitie moitie)(?: preparee?)?$/.test(searchKey(row.aliment)));
+    if (rows.length !== 1) return false;
+    const row = rows[0];
+    if (!Number.isFinite(row.grammes) || row.grammes <= Math.max(serving, ...reference.presets.filter(Number.isFinite))) return false;
+    const ratio = serving / row.grammes;
+    for (const key of nutrientKeys) {
+        if (Number.isFinite(row[key])) row[key] = Math.round(row[key] * ratio * (key === 'kcal' ? 1 : 100))
+            / (key === 'kcal' ? 1 : 100);
+    }
+    row.grammes = serving;
+    return true;
+}
 window.addEventListener('nutrition-analysis', ({detail}) => {
     if (finishFoodEditEstimate(detail)) return;
     if (pendingAnalysis === null || detail?.request !== pendingAnalysis) return;
@@ -3123,12 +3154,21 @@ window.addEventListener('nutrition-analysis', ({detail}) => {
         return;
     }
     if (!foods.length) {
-        message('draft-analysis-status', 'Aucun aliment reconnu. Ajoute une courte description.');
+        message('draft-analysis-status', draftNutrition?.aliments.length
+            ? 'L’IA n’a rien reconnu. Les lignes précédentes n’ont pas changé.'
+            : 'L’IA n’a rien reconnu. Précise le type d’aliment ou ajoute-le manuellement.');
         return;
     }
-    draftNutrition = {aliments: foods.map(row => ({...row, categorie: row.categorie || 'autres'})),
-        note: detail.result.note || ''};
-    message('draft-analysis-status', 'Estimation IA · à vérifier');
+    const rows = foods.map(row => ({...row, categorie: row.categorie || 'autres'}));
+    const individualFondue = useIndividualFonduePortion(rows, photoOnlyAnalysis);
+    const note = individualFondue
+        ? 'Fondue : repère du catalogue de ' + shortFoods.get(1475).portion
+            + ' g de fondue préparée pour une personne, modifiable. Le pain reste compté à part.'
+        : detail.result.note || '';
+    draftNutrition = {aliments:rows, note};
+    message('draft-analysis-status', individualFondue
+        ? 'Fondue : portion individuelle par défaut · modifiable'
+        : 'Estimation IA · à vérifier');
     drawNutrition();
     updateDraft();
 });
