@@ -1848,3 +1848,39 @@ test('une correction manuelle du poids retire la fraction estimée plutôt que d
     assert.equal(r.kcal,150);
     assert.equal(calls.length,1);
 });
+
+test('quiche mémorisée : poids par défaut et base pour 100 g affichés sans attribuer une source inconnue', t=>{
+    const journal=[];
+    const app = openApp(t,{capture:{
+        captureMealPhoto(){},pickMealPhoto(){},photoMealsForDay:()=> '[]',
+        savePhotoMeal:()=>false,saveAnalyzedMeal:(...a)=>{journal.push(JSON.parse(a.at(-1)));return true;},deletePhotoMeal:()=>true,
+        supportsMealAnalysis:()=>true,hasApiKey:()=>true,analyzeMeal:()=>assert.fail('ne doit pas appeler l’IA'),
+        personalFoods:()=>JSON.stringify({quiche:{name:'Quiche aux épinards',category:'plats',portion:160,per100g:{kcal:200}}})
+    }});
+    app.fill('draft-note','Quiche aux épinards');
+    app.click('draft-analyze');
+    const result = app.field('draft-analysis-result');
+    assert.match(result.querySelector('.nutrition-basis').textContent,/≈ 200 kcal \/ 100 g · portion mémorisée/);
+    assert.match(result.textContent,/160 g · ≈ 320 kcal/);
+    app.submit('draft-form');
+    assert.match(journal[0].note,/Origine des valeurs non enregistrée/);
+    app.fill('draft-note','Quiche aux épinards 80 g');
+    app.click('draft-analyze');
+    assert.match(result.querySelector('.nutrition-basis').textContent,/≈ 200 kcal \/ 100 g · poids saisi/);
+    assert.match(result.textContent,/80 g · ≈ 160 kcal/);
+    app.document.querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
+    app.fill('food-value-grammes','100');
+    app.submit('food-edit-form');
+    app.submit('draft-form');
+    assert.equal(journal[1].aliments[0].kcal,200);
+    assert.doesNotMatch(journal[1].note,/80 g/);
+});
+
+test('la base d’un résultat IA est distinguée du catalogue et l’annotation maximale reste acceptée', t=>{
+    const {app,calls,result}=photoFondue(t,'Bouteffa '+ 'a'.repeat(286),[
+        {aliment:'Plat maison',categorie:'plats',grammes:130,kcal:150}
+    ]);
+    assert.ok(calls[0][1].length <= 1000);
+    assert.match(calls[0][1],/repère visible/);
+    assert.match(app.field('draft-analysis-result').querySelector('.nutrition-basis').textContent,/d’après la photo/);
+});
