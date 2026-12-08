@@ -361,8 +361,6 @@ public final class MainActivity extends Activity {
                 String key = apiKey.load();
                 if (key == null) {
                     status = "no_key";
-                } else if (!reserveAnalysis()) {
-                    status = "limit";
                 } else {
                     result = MealAnalysis.call(payload, key);
                     status = "ok";
@@ -382,14 +380,6 @@ public final class MainActivity extends Activity {
                 publishAnalysis(opening, request, outcome, meal);
             });
         });
-    }
-
-    // A local guard against surprise consumption, not a billing cap.
-    private boolean reserveAnalysis() {
-        SharedPreferences usage = getSharedPreferences("nutrition_api_usage", MODE_PRIVATE);
-        String day = LocalDate.now(java.time.ZoneOffset.UTC).toString();
-        int attempts = day.equals(usage.getString("day", "")) ? usage.getInt("attempts", 0) : 0;
-        return attempts < 10 && usage.edit().putString("day", day).putInt("attempts", attempts + 1).commit();
     }
 
     @SuppressWarnings("deprecation")
