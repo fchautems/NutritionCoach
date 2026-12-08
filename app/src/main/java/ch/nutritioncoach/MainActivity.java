@@ -97,7 +97,7 @@ public final class MainActivity extends Activity {
         profileBackup = new ProfileBackup(prefs);
         photoMeals = new PhotoMealStore(getSharedPreferences("nutrition_photo_meals", MODE_PRIVATE));
         apiKey = new ApiKeyStore(getSharedPreferences("nutrition_credentials", MODE_PRIVATE));
-        channel = new UiChannel(getFilesDir());
+        channel = new UiChannel(getFilesDir(), stableBuild());
         withingsSupported = Build.VERSION.SDK_INT >= 34 && WithingsReader.available(this);
         try (InputStream stream = getAssets().open("nutritioncoach.html")) {
             bundledHtml = new String(UiChannel.readLimited(stream, 512 * 1024), StandardCharsets.UTF_8);
@@ -126,7 +126,7 @@ public final class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "NutritionHost");
         setContentView(web);
 
-        if (personalAnalysisBuild()) {
+        if (testAnalysisBuild()) {
             status = "test_apk";
             openInterface(null, false);
         } else {
@@ -176,7 +176,7 @@ public final class MainActivity extends Activity {
     }
 
     private void checkUpdate() {
-        if (isDestroyed() || !ready || personalAnalysisBuild() || "checking".equals(status)) return;
+        if (isDestroyed() || !ready || testAnalysisBuild() || "checking".equals(status)) return;
         int currentVersion = Math.max(version, prefs.getInt(REJECTED_VERSION, 0));
         status = "checking";
         announceStatus();
@@ -283,7 +283,7 @@ public final class MainActivity extends Activity {
                 .setMessage(apiKey.configured()
                         ? "Une clé est enregistrée. Colle une nouvelle clé pour la remplacer."
                         : personalAnalysisBuild()
-                          ? "Test personnel : utilise une clé de projet dédiée et limitée. Elle reste chiffrée ici et ne sert que quand tu touches Analyser."
+                          ? "Utilise une clé de projet dédiée et limitée. Elle reste chiffrée sur ce téléphone. Pour régler ce qui est envoyé, consulte l’écran repas."
                           : "La clé est chiffrée sur ce téléphone. Elle n’est pas encore utilisée dans cette version.")
                 .setView(container)
                 .setNegativeButton("Annuler", null)
@@ -321,8 +321,16 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean personalAnalysisBuild() {
+    private boolean stableBuild() {
+        return "ch.nutritioncoach.stable".equals(getPackageName());
+    }
+
+    private boolean testAnalysisBuild() {
         return "ch.nutritioncoach.isolated.journal".equals(getPackageName());
+    }
+
+    private boolean personalAnalysisBuild() {
+        return stableBuild() || testAnalysisBuild();
     }
 
     private void publishAnalysis(int opening, int request, String outcome, JSONObject result) {

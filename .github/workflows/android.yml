@@ -74,6 +74,25 @@ jobs:
           path: NutritionCoach-Repas-Test.apk
           if-no-files-found: error
 
+      - name: Build stable unsigned APK
+        if: github.event_name == 'pull_request'
+        run: |
+          gradle --no-daemon :app:assembleStable
+          APK=app/build/outputs/apk/stable/app-stable-unsigned.apk
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          "$AAPT" dump badging "$APK" > /tmp/nutritioncoach-stable.txt
+          grep -F "package: name='ch.nutritioncoach.stable'" /tmp/nutritioncoach-stable.txt
+          grep -F "application-label:'NutritionCoach'" /tmp/nutritioncoach-stable.txt
+          ! grep -F 'android.permission.RECEIVE_BOOT_COMPLETED' /tmp/nutritioncoach-stable.txt
+
+      - name: Upload stable build for private signing
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: NutritionCoach-Stable-Unsigned
+          path: app/build/outputs/apk/stable/app-stable-unsigned.apk
+          if-no-files-found: error
+
       - name: Upload CI artifact
         uses: actions/upload-artifact@v4
         with:

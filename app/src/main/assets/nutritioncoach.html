@@ -238,6 +238,10 @@ button.shutter svg { width:2rem; height:2rem; }
 .nutrition-food-group { border:1px solid var(--edge); border-radius:.7rem; overflow:hidden; }
 #draft-analysis-result h3 { margin:.85rem 0 .2rem; font-size:.88rem; color:var(--deep); }
 #food-edit { width:min(100% - 1.1rem, 32rem); max-height:88vh; padding:1.05rem; }
+#food-edit-suggestions { list-style:none; margin:.2rem 0 .45rem; padding:0; border:1px solid var(--edge); border-radius:.65rem; overflow:hidden; }
+#food-edit-suggestions li { min-height:2.75rem; padding:.65rem .75rem; cursor:pointer; color:var(--deep); }
+#food-edit-suggestions li + li { border-top:1px solid var(--edge); }
+#food-edit-suggestions li[aria-selected="true"] { background:#e7ecf7; }
 #food-edit-actions { display:flex; flex-wrap:wrap; gap:.45rem; margin-top:.65rem; }
 #food-edit-fields,#food-edit-extras-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 .55rem; }
 #food-edit-fields input,#food-edit-extras-fields input { min-width:0; width:100%; box-sizing:border-box; }
@@ -518,7 +522,7 @@ button.shutter svg { width:2rem; height:2rem; }
                 <details id="draft-time-details"><summary>Heure</summary><label for="draft-time">Heure du repas</label><input id="draft-time" type="time" required></details>
                 <div id="draft-analysis" hidden>
                     <button id="draft-analyze" type="button" aria-describedby="draft-analysis-hint">Analyser</button>
-                    <p id="draft-analysis-hint" class="hint">Analyse automatique via OpenAI. Un seul envoi par nouveau repas.</p>
+                    <p id="draft-analysis-hint" class="hint">Un seul envoi automatique à OpenAI par nouveau repas. Le bouton sert à relancer.</p>
                     <p id="draft-analysis-status" class="hint" role="status" hidden></p>
                     <div id="draft-analysis-result" aria-live="polite" hidden></div>
                 </div>
@@ -634,7 +638,9 @@ button.shutter svg { width:2rem; height:2rem; }
     <form id="food-edit-form">
         <h2 id="food-edit-title">Modifier l’aliment</h2>
         <label for="food-edit-name">Aliment</label>
-        <input id="food-edit-name" type="text" maxlength="150" required autofocus>
+        <input id="food-edit-name" type="text" maxlength="150" required autofocus autocomplete="off"
+               role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="food-edit-suggestions">
+        <ul id="food-edit-suggestions" role="listbox" aria-label="Suggestions du catalogue" hidden></ul>
         <label for="food-edit-category">Catégorie</label>
         <select id="food-edit-category"></select>
         <p class="hint">Valeurs pour la portion. Une case vide reste inconnue.</p>
@@ -1411,6 +1417,74 @@ const foodFields = Object.fromEntries(Object.entries(amounts).map(([key, [name, 
     return [key, input];
 }));
 let editorOriginal = null, editorTouched = new Set();
+const foodEditName = byId('food-edit-name');
+const foodEditSuggestions = byId('food-edit-suggestions');
+const foodEditIndex = foods.flatMap(food => food.states.map((weighing, index) => {
+    const label = portionLabel(food, weighing);
+    const key = searchKey(label);
+    return {label, key, terms: [...new Set(key.split(' '))], index};
+}));
+let suggestedFood = -1;
+function dismissFoodSuggestions() {
+    suggestedFood = -1;
+    foodEditName.setAttribute('aria-expanded', 'false');
+    foodEditName.removeAttribute('aria-activedescendant');
+    foodEditSuggestions.hidden = true;
+    foodEditSuggestions.replaceChildren();
+}
+function highlightFoodSuggestion(index) {
+    suggestedFood = index;
+    [...foodEditSuggestions.children].forEach((option, i) => option.setAttribute('aria-selected', String(i === index)));
+    const selected = foodEditSuggestions.children[index];
+    if (selected) {
+        foodEditName.setAttribute('aria-activedescendant', selected.id);
+        selected.scrollIntoView?.({block:'nearest'});
+    }
+}
+function showFoodSuggestions() {
+    dismissFoodSuggestions();
+    const query = searchKey(foodEditName.value);
+    if (query.length < 2 || !byId('food-edit').open) return;
+    const terms = query.split(' ');
+    const matches = foodEditIndex.filter(item => terms.every(term => item.terms.some(word => word.startsWith(term))))
+        .sort((a, b) => Number(b.key.startsWith(query)) - Number(a.key.startsWith(query)) || a.index - b.index)
+        .slice(0, 4);
+    if (!matches.length || (matches.length === 1 && matches[0].key === query)) return;
+    matches.forEach(({label}, index) => {
+        const option = document.createElement('li');
+        option.id = 'food-edit-suggestion-' + index;
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', 'false');
+        option.textContent = label;
+        option.addEventListener('pointerdown', event => event.preventDefault());
+        option.addEventListener('click', () => {
+            foodEditName.value = label;
+            updateFoodName();
+            dismissFoodSuggestions();
+        });
+        foodEditSuggestions.append(option);
+    });
+    foodEditSuggestions.hidden = false;
+    foodEditName.setAttribute('aria-expanded', 'true');
+}
+foodEditName.addEventListener('keydown', event => {
+    if (foodEditSuggestions.hidden || event.isComposing) return;
+    const options = foodEditSuggestions.children;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        highlightFoodSuggestion(event.key === 'ArrowDown'
+            ? (suggestedFood + 1) % options.length
+            : (suggestedFood <= 0 ? options.length - 1 : suggestedFood - 1));
+    } else if (event.key === 'Enter' && suggestedFood >= 0) {
+        event.preventDefault();
+        options[suggestedFood].click();
+    } else if (event.key === 'Escape') {
+        event.preventDefault();
+        dismissFoodSuggestions();
+    }
+});
+foodEditName.addEventListener('blur', dismissFoodSuggestions);
+byId('food-edit').addEventListener('close', dismissFoodSuggestions);
 for (const [key, field] of Object.entries(foodFields)) {
     if (key !== 'grammes') field.addEventListener('input', () => editorTouched.add(key));
 }
@@ -1423,7 +1497,8 @@ function openFoodEdit(i) {
     editorOriginal = draftNutrition?.aliments[i] || null;
     editorTouched = new Set();
     byId('food-edit-title').textContent = editorOriginal ? 'Modifier l’aliment' : 'Ajouter un aliment';
-    byId('food-edit-name').value = editorOriginal?.aliment || '';
+    dismissFoodSuggestions();
+    foodEditName.value = editorOriginal?.aliment || '';
     byId('food-edit-category').value = editorOriginal?.categorie || 'autres';
     for (const [key, field] of Object.entries(foodFields)) field.value = editorOriginal?.[key] ?? '';
     byId('food-edit-delete').hidden = !editorOriginal;
@@ -1440,14 +1515,19 @@ foodFields.grammes.addEventListener('input', () => {
             field.value = Math.round(editorOriginal[key] * grams / base * 1000) / 1000;
     }
 });
-byId('food-edit-name').addEventListener('input', () => {
-    const changed = editorOriginal && byId('food-edit-name').value.trim().toLowerCase() !== editorOriginal.aliment.trim().toLowerCase();
+function updateFoodName() {
+    const changed = editorOriginal && foodEditName.value.trim().toLowerCase() !== editorOriginal.aliment.trim().toLowerCase();
     if (!changed) { message('food-edit-feedback', ''); return; }
     message('food-edit-feedback', 'Si tu remplaces l’aliment, renseigne les valeurs du nouveau. Les anciennes ne sont pas reprises.');
     for (const [key, field] of Object.entries(foodFields)) {
         if (key !== 'grammes' && !editorTouched.has(key)) field.value = '';
     }
+}
+foodEditName.addEventListener('input', event => {
+    updateFoodName();
+    if (!event.isComposing) showFoodSuggestions();
 });
+foodEditName.addEventListener('compositionend', showFoodSuggestions);
 byId('food-edit-cancel').addEventListener('click', () => byId('food-edit').close());
 byId('food-edit-delete').addEventListener('click', () => {
     if (!editorOriginal) return;

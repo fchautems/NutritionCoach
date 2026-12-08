@@ -1297,3 +1297,33 @@ test('la sauvegarde du profil et la restauration ouvrent seulement le sélecteur
     app.click('restore-profile');
     assert.deepEqual(requested, [false, true]);
 });
+
+test('suggère des aliments du catalogue sans imposer de choix ni appeler OpenAI', t => {
+    const called = [];
+    const app = openApp(t, {capture: {
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay: () => '[]',
+        savePhotoMeal: () => true, saveAnalyzedMeal: () => true, deletePhotoMeal: () => true,
+        supportsMealAnalysis: () => true, analyzeMeal: (...args) => called.push(args)
+    }});
+    const list = app.field('food-edit-suggestions');
+    const input = app.field('food-edit-name');
+    app.click('draft-add-food');
+    app.fill('food-edit-name', 'c');
+    assert.equal(list.hidden, true);
+    app.fill('food-edit-name', 'crev');
+    assert.equal(input.getAttribute('aria-expanded'), 'true');
+    assert.equal(list.children[0].textContent, 'Crevettes cuites');
+    const win = app.document.defaultView;
+    const key = value => input.dispatchEvent(new win.KeyboardEvent('keydown', {key:value, bubbles:true, cancelable:true}));
+    key('ArrowDown');
+    assert.equal(input.getAttribute('aria-activedescendant'), list.children[0].id);
+    key('Enter');
+    assert.equal(input.value, 'Crevettes cuites');
+    assert.equal(list.hidden, true);
+    assert.equal(app.field('food-value-kcal').value, '');
+    app.fill('food-edit-name', 'Plat libre maison');
+    assert.equal(list.hidden, true);
+    app.submit('food-edit-form');
+    assert.match(app.text('draft-analysis-result'), /Plat libre maison/);
+    assert.equal(called.length, 0);
+});
