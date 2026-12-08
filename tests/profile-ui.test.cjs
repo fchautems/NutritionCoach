@@ -1496,7 +1496,7 @@ test('une correction sans poids demande une portion individuelle et conserve le 
     app.submit('food-edit-form');
     assert.match(calls[0][1], /une portion individuelle habituelle/);
     result(calls[0][0], 'ok', [{aliment:'Recette maison',grammes:150,kcal:275}]);
-    pick('Recette maison sans fiche');
+    pick('Recette maison');
     assert.equal(app.field('food-value-grammes').value,'150');
     assert.equal(app.field('food-value-kcal').value,'275');
 });
@@ -1622,7 +1622,7 @@ test('le poids d’un Bouteffa déjà estimé se recalcule sans appel et sa grap
     app.fill('draft-note','Saucisse et pommes de terre');
     app.click('draft-analyze');
     result(calls[0][0],'ok',[{aliment:'Bouteffa',categorie:'proteines',grammes:120,kcal:384}]);
-    pick('Bouteffa');
+    pick('Boutefas');
     app.fill('food-value-grammes','60');
     app.submit('food-edit-form');
     assert.equal(calls.length,1);
@@ -1692,4 +1692,78 @@ test('un aliment n’est appris qu’après avoir enregistré le repas puis fonc
     app.click('food-edit-cancel');
     app.submit('draft-form');
     assert.equal(batches,1);
+});
+
+test('le parcours Bouttefa apprend le nom corrigé avec le repas et le réutilise après réouverture', t => {
+    const cache={}, calls=[], log=[];
+    let remembered=0;
+    const capture = {
+        captureMealPhoto(){},pickMealPhoto(){},savePhotoMeal:()=>true,deletePhotoMeal:()=>true,
+        photoMealsForDay:()=>JSON.stringify(log),
+        saveAnalyzedMeal(id,day,time,note,photo,json){
+            log.push({id:String(log.length+1),day,time,note,photo,nutrition:JSON.parse(json)});
+            return true;
+        },
+        supportsMealAnalysis:()=>true,hasApiKey:()=>true,analyzeMeal:(...args)=>calls.push(args),
+        personalFoods:()=>JSON.stringify(cache),
+        rememberFoods(json){
+            for(const r of JSON.parse(json).aliments) {
+                assert.equal(r.aliment,'Boutefas');
+                cache.boutefas={name:r.aliment,category:r.categorie,portion:r.grammes,per100g:{kcal:100*r.kcal/r.grammes}};
+                remembered++;
+            }
+            return true;
+        }
+    };
+    const app=openApp(t,{capture});
+    app.fill('draft-note','Bouttefa');
+    app.click('draft-analyze');
+    assert.match(calls[0][1],/Boutefas .*porc fumé/);
+    const win=app.document.defaultView;
+    win.dispatchEvent(new win.CustomEvent('nutrition-analysis',{detail:{request:calls[0][0],status:'ok',
+        result:{aliments:[{aliment:'Bouttefa',categorie:'proteines',grammes:100,kcal:260}]}}}));
+    assert.equal(remembered,0);
+    app.submit('draft-form');
+    assert.equal(log[0].note,'Boutefas');
+    assert.equal(log[0].nutrition.aliments[0].aliment,'Boutefas');
+    assert.equal(remembered,1);
+    assert.match(app.text('photo-log'),/Boutefas/);
+
+    const reopened=openApp(t,{capture:{...capture,hasApiKey:()=>false}});
+    reopened.fill('draft-note','Bout');
+    assert.equal(reopened.field('draft-spelling-options').firstElementChild.textContent,'Boutefas');
+    reopened.field('draft-spelling-options').firstElementChild.click();
+    assert.match(reopened.text('draft-analysis-status'),/aucun appel/);
+    reopened.fill('draft-note','Bouttefa 50 g');
+    reopened.submit('draft-form'); // immediate save without waiting for the debounce
+    assert.equal(log[1].nutrition.aliments[0].kcal,130);
+    assert.equal(log[1].nutrition.aliments[0].grammes,50);
+    assert.equal(calls.length,1);
+    assert.equal(remembered,1);
+});
+
+test('un repas ancien estimé corrige le libellé et nourrit le catalogue sans réécrire le journal', t=>{
+    const old={id:'old-b',time:'19:32',note:'Bouttefa',photo:'',
+        nutrition:{aliments:[{aliment:'Bouttefa',categorie:'proteines',grammes:100,kcal:260}]}};
+    const writes=[];
+    let cached={};
+    const app=openApp(t,{capture:{
+        captureMealPhoto(){},pickMealPhoto(){},photoMealsForDay:()=>JSON.stringify([old]),
+        savePhotoMeal:()=>false,saveAnalyzedMeal:()=>assert.fail('ne réécrit pas le repas'),
+        deletePhotoMeal:()=>false,supportsMealAnalysis:()=>true,hasApiKey:()=>false,
+        analyzeMeal:()=>assert.fail('pas d’appel API'),personalFoods:()=>JSON.stringify(cached),
+        rememberFoods(json) {
+            const rows=JSON.parse(json).aliments;
+            writes.push(rows);
+            cached.boutefas={name:'Boutefas',category:'proteines',portion:100,per100g:{kcal:260}};
+            return true;
+        }
+    }});
+    assert.match(app.text('photo-log'),/Boutefas/);
+    assert.equal(writes.length,1);
+    assert.equal(writes[0][0].aliment,'Boutefas');
+    assert.equal(old.note,'Bouttefa');
+    app.fill('draft-note','Boutefa 60 g');
+    app.click('draft-analyze');
+    assert.match(app.text('draft-analysis-result'),/156 kcal/);
 });

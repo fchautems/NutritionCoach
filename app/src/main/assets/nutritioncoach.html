@@ -525,7 +525,7 @@ button.shutter svg { width:2rem; height:2rem; }
                         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"/></svg>
                     </button>
                 </div>
-                <div id="draft-spelling" role="group" aria-label="Suggestions d’orthographe" hidden>
+                <div id="draft-spelling" role="group" aria-label="Suggestions d’aliments" hidden>
                     <p class="hint">Tu voulais dire :</p>
                     <div id="draft-spelling-options"></div>
                 </div>
@@ -1322,12 +1322,13 @@ const amounts = {
 const macroNames = ['proteines', 'glucides', 'lipides', 'fibres'];
 const formatNutrition = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 1});
 let analysisSerial = 0, pendingAnalysis = null, photoOnlyAnalysis = false, draftNutrition = null, editorIndex = -1;
-let analysisTimer = null, draftAutoUsed = false, savedPhotoRows = [];
+let analysisTimer = null, draftAutoUsed = false, draftFromCatalogue = false, savedPhotoRows = [];
 function stopAnalysisTimer() { clearTimeout(analysisTimer); analysisTimer = null; }
 function clearAnalysis() {
     stopAnalysisTimer();
     pendingAnalysis = null;
     draftNutrition = null;
+    draftFromCatalogue = false;
     const result = byId('draft-analysis-result');
     result.replaceChildren();
     result.hidden = true;
@@ -2710,12 +2711,16 @@ let foodEditIndex = officialFoodIndex;
 function readPersonalCatalogue() {
     let saved = {};
     try { if (typeof host?.personalFoods === 'function') saved = JSON.parse(host.personalFoods()); } catch (_) {}
-    const personal = Object.entries(saved || {}).map(([id,food]) => ({
-        id, label:food.name, key:searchKey(food.name), exact:[searchKey(food.name)], groups:[foodTokens(food.name)],
-        category:food.category, values:nutrientKeys.map(key => food.per100g[key] ?? null),
-        preferred:{portion:food.portion, index:5}, personal:true
-    }));
-    foodEditIndex = [...officialFoodIndex,...personal];
+    const personal = new Map();
+    for (const [id, food] of Object.entries(saved || {})) {
+        const label = canonicalFoodName(food.name);
+        const key = searchKey(label);
+        if (personal.has(key) && food.name !== label) continue;
+        personal.set(key, {id, label, key, exact:[key], groups:[foodTokens(label)],
+            category:food.category, values:nutrientKeys.map(k => food.per100g[k] ?? null),
+            preferred:{portion:food.portion, index:5}, personal:true});
+    }
+    foodEditIndex = [...officialFoodIndex,...personal.values()];
 }
 readPersonalCatalogue();
 let selectedCatalogueFood = null;
@@ -2734,7 +2739,7 @@ function stopFoodEdit() {
     setFoodEditBusy(false);
 }
 function exactCatalogueFood(name) {
-    const key = searchKey(name);
+    const key = searchKey(canonicalFoodName(name));
     if (!key) return null;
     const canonical = foodEditIndex.filter(item => item.key === key);
     if (canonical.length) return canonical.length === 1 ? canonical[0] : null;
@@ -2791,7 +2796,7 @@ function spellingAlternatives(terms) {
 }
 function showFoodSuggestions() {
     dismissFoodSuggestions();
-    const query = searchKey(foodEditName.value);
+    const query = searchKey(canonicalFoodName(foodEditName.value));
     if (query.length < 2 || !byId('food-edit').open) return;
     const terms = foodTokens(query);
     if (!terms.length) return;
@@ -2922,6 +2927,7 @@ foodEditName.addEventListener('compositionend', showFoodSuggestions);
 byId('food-edit-cancel').addEventListener('click', () => { stopFoodEdit(); byId('food-edit').close(); });
 byId('food-edit-delete').addEventListener('click', () => {
     if (!editorOriginal) return;
+    draftFromCatalogue = false;
     draftNutrition.aliments.splice(editorIndex, 1);
     byId('food-edit').close(); drawNutrition(); updateDraft();
 });
@@ -2947,6 +2953,8 @@ function refreshFoodEditConfirm(busy) {
     byId('food-edit-confirm').textContent = estimates ? 'Estimer et valider' : 'Valider';
 }
 function commitFoodEdit(result, estimated = false) {
+    draftFromCatalogue = false;
+    stopAnalysisTimer();
     if (!draftNutrition) draftNutrition = {aliments: [], note: ''};
     if (editorIndex < 0 && draftNutrition.aliments.length < 16) draftNutrition.aliments.push(result);
     else if (editorIndex >= 0 && draftNutrition.aliments[editorIndex] === editorOriginal)
@@ -2975,7 +2983,7 @@ function finishFoodEditEstimate(detail) {
         return true;
     }
     const grams = job.row.grammes ?? row.grammes;
-    const result = {...job.row, grammes:grams,
+    const result = {...job.row, aliment:canonicalFoodName(row.aliment || job.row.aliment), grammes:grams,
         categorie:Object.hasOwn(nutritionCategories, row.categorie) ? row.categorie : job.row.categorie};
     for (const key of nutrientKeys) {
         const n = Number.isFinite(row[key]) ? row[key] * grams / row.grammes : null;
@@ -3012,7 +3020,7 @@ byId('food-edit-form').addEventListener('submit', event => {
             const portion = result.grammes === null ? 'une portion individuelle habituelle' : result.grammes + ' g';
             try {
                 host.analyzeMeal(request, 'Aliment unique : ' + JSON.stringify(enrichedFoodText(result.aliment)) +
-                    '\nPortion consommée : ' + portion + '.', '');
+                    '\nPortion consommée : ' + portion + '. Retourne le nom usuel corrigé de cet aliment, sans la quantité.', '');
             } catch (_) { finishFoodEditEstimate({request, status:'error'}); }
             return;
         } else if (analysisSupported && typeof host.hasApiKey === 'function' && result.grammes !== 0) {
@@ -3070,13 +3078,17 @@ function showPhotoJournal() {
     try { rows = JSON.parse(host.photoMealsForDay(key)); } catch (_) {}
     if (!Array.isArray(rows)) rows = [];
     savedPhotoRows = rows;
+    // Recover already validated estimates with a known spelling error, without rewriting the journal.
+    rememberCatalogueRows(rows.flatMap(row => (row.nutrition?.aliments || []).filter(item =>
+        canonicalFoodName(item.aliment) === 'Boutefas')));
     const list = byId('photo-log');
     list.replaceChildren();
     byId('photo-log-section').hidden = !rows.length;
     rows.sort((a,b) => b.time.localeCompare(a.time)).forEach(row => {
         const button = document.createElement('button');
         button.type = 'button';
-        const title = row.note || row.nutrition?.aliments.map(item => item.aliment).slice(0, 2).join(', ') || 'Repas photo';
+        const names = row.nutrition?.aliments.map(item => canonicalFoodName(item.aliment)) || [];
+        const title = names.length === 1 ? names[0] : canonicalFoodText(row.note || '') || names.slice(0, 2).join(', ') || 'Repas photo';
         button.setAttribute('aria-label','Modifier ' + title);
         const thumbnail = photoOk(row.photo) ? document.createElement('img') : document.createElement('span');
         if (thumbnail.tagName === 'IMG') { thumbnail.src = row.photo; thumbnail.alt = ''; }
@@ -3108,26 +3120,53 @@ function requestDraftPhoto(camera) {
 }
 byId('draft-camera').addEventListener('click', () => requestDraftPhoto(true));
 byId('draft-gallery').addEventListener('click', () => requestDraftPhoto(false));
+function splitFoodInput(text) {
+    const input = text.trim();
+    const m = input.match(/^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(kg|g|ml|l)$/iu);
+    if (!m) return {name:input, suffix:'', grams:null, usesVolume:false};
+    const unit = m[3].toLowerCase();
+    const grams = Number(m[2].replace(',', '.')) * (unit === 'kg' ? 1000 : 1);
+    return {name:m[1], suffix:input.slice(m[1].length), grams, usesVolume:unit.endsWith('l')};
+}
+function rememberCatalogueRows(rows) {
+    const seen = new Set();
+    const novel = rows.map(row => ({...row, aliment:canonicalFoodName(row.aliment)})).filter(row => {
+        const key = searchKey(row.aliment);
+        if (!key || seen.has(key) || exactCatalogueFood(row.aliment) || !Number.isFinite(row.grammes)
+            || row.grammes <= 0 || !nutrientKeys.some(k => Number.isFinite(row[k]))) return false;
+        seen.add(key);
+        return true;
+    }).slice(0,16);
+    if (!novel.length || typeof host?.rememberFoods !== 'function') return true;
+    try {
+        if (!host.rememberFoods(JSON.stringify({note:'',aliments:novel}))) return false;
+        readPersonalCatalogue();
+        return novel.every(row => exactCatalogueFood(row.aliment)?.personal);
+    } catch (_) { return false; }
+}
 function renderDraftSpelling(forceHide = false) {
     const container = byId('draft-spelling');
     const options = byId('draft-spelling-options');
     options.replaceChildren();
     container.hidden = true;
-    if (forceHide) return;
+    if (forceHide || draftPic) return;
     const input = byId('draft-note');
-    // Keep suggestions unobtrusive for free text: a single food word, optionally followed by weight.
-    const match = input.value.trim().match(/^(\p{L}{5,})(\s+\d+(?:[.,]\d+)?\s*(?:kg|g|ml|l))?$/iu);
-    if (!match || canonicalFoodText(match[1]) !== match[1]) return;
-    const key = searchKey(match[1]);
-    if (foodEditIndex.some(food => food.groups.some(group => group.includes(key)))) return;
-    const matches = spellingAlternatives([key]).slice(0,4);
+    const {name,suffix} = splitFoodInput(input.value);
+    const key = searchKey(canonicalFoodName(name));
+    if (key.length < 3 || exactCatalogueFood(name)?.personal) return;
+    let matches = foodEditIndex.filter(food => food.personal && food.key.startsWith(key)).slice(0,4);
+    if (!matches.length && /^\p{L}{5,}$/u.test(name) && canonicalFoodText(name) === name
+        && !foodEditIndex.some(food => food.groups.some(group => group.includes(key)))) {
+        matches = spellingAlternatives([key]).slice(0,4);
+    }
     for (const food of matches) {
         const suggestion = document.createElement('button');
         suggestion.type = 'button';
         suggestion.textContent = food.label;
         suggestion.addEventListener('click', () => {
-            input.value = food.label + (match[2] || '');
+            input.value = food.label + suffix;
             input.dispatchEvent(new Event('input',{bubbles:true}));
+            if (food.personal && !draftId) analyzeDraftNow();
         });
         options.append(suggestion);
     }
@@ -3135,6 +3174,7 @@ function renderDraftSpelling(forceHide = false) {
 }
 byId('draft-note').addEventListener('input', event => {
     pendingAnalysis = null;
+    if (draftFromCatalogue) { draftNutrition = null; draftFromCatalogue = false; drawNutrition(); }
     if (draftAutoUsed) message('draft-analysis-status', 'Texte modifié. Touche Analyser si tu veux refaire l’estimation.');
     renderDraftSpelling(event.isComposing);
     updateDraft();
@@ -3159,48 +3199,51 @@ byId('draft-form').addEventListener('submit', event => {
     event.preventDefault();
     if (byId('draft-add').disabled || !captureSupported) return;
     const edit = !!draftId;
+    if (!edit && (draftFromCatalogue || !draftNutrition?.aliments.length)) useRememberedFood(byId('draft-note').value.trim());
     const args = [draftId, draftDay, byId('draft-time').value, canonicalFoodText(byId('draft-note').value), draftPic];
     const ok = nutritionSupported && draftNutrition?.aliments.length
         ? host.saveAnalyzedMeal(...args, JSON.stringify(draftNutrition))
         : host.savePhotoMeal(...args);
     if (!ok) { message('draft-status','Enregistrement impossible. Vérifie l’heure ou l’espace disponible.'); return; }
-    const novel = (draftNutrition?.aliments || []).filter(row => !exactCatalogueFood(row.aliment)
-        && Number.isFinite(row.grammes) && row.grammes > 0
-        && nutrientKeys.some(key => Number.isFinite(row[key])));
-    let storedFoods = true;
-    if (novel.length && typeof host.rememberFoods === 'function') {
-        try { storedFoods = host.rememberFoods(JSON.stringify({note:'',aliments:novel})); }
-        catch (_) { storedFoods = false; }
-        if (storedFoods) readPersonalCatalogue();
-    }
+    const items = draftNutrition?.aliments || [];
+    const missingWeight = typeof host.rememberFoods === 'function' && items.some(row => !exactCatalogueFood(row.aliment)
+        && nutrientKeys.some(key => Number.isFinite(row[key])) && !(row.grammes > 0));
+    const storedFoods = rememberCatalogueRows(items);
     fillDraft(); renderToday();
     message('draft-status', !storedFoods ? 'Repas enregistré. Les nouveaux aliments n’ont pas pu être mémorisés.'
+        : missingWeight ? 'Repas enregistré. Indique le poids d’un nouvel aliment pour le mémoriser.'
         : (edit ? 'Repas modifié.' : 'Repas ajouté.'));
     byId('photo-log').querySelector('button')?.focus();
 });
 // Identification only, not a nutritional record. Source: OFAG, cahier des charges Boutefas AOP.
+function canonicalFoodName(name) {
+    return canonicalFoodText(name).trim()
+        .replace(/^Boutefas\s*\((?:charcuterie|saucisse)[^)]*\)$/i, 'Boutefas');
+}
 function canonicalFoodText(text) {
-    return text.replace(/\bboutef(?:f)?as?\b/gi, 'Boutefas');
+    return text.replace(/\bbout{1,2}ef{1,2}as?\b/gi, 'Boutefas');
 }
 function enrichedFoodText(text) {
     let described = false;
-    return text.replace(/\bboutef(?:f)?as?\b/gi, () => {
+    return canonicalFoodText(text).replace(/\bBoutefas\b/g, () => {
         if (described) return 'Boutefas';
         described = true;
         return 'Boutefas (charcuterie vaudoise et fribourgeoise de porc fumé, consommée cuite)';
     });
 }
 function analyzeDraftNow() {
-    if (!analysisSupported || screen !== 'today' || document.hidden || byId('draft-analyze').disabled) return;
+    if ((!nutritionSupported && !analysisSupported) || screen !== 'today' || document.hidden || byId('draft-analyze').disabled) return;
     stopAnalysisTimer();
-    draftAutoUsed = true;
-    pendingAnalysis = ++analysisSerial;
-    updateDraft();
-    message('draft-analysis-status', 'Analyse en cours…');
     renderDraftSpelling(true);
     const input = byId('draft-note');
     const note = canonicalFoodText(input.value.trim());
     input.value = note;
+    if (useRememberedFood(note)) return;
+    if (!analysisSupported) return;
+    draftAutoUsed = true;
+    pendingAnalysis = ++analysisSerial;
+    updateDraft();
+    message('draft-analysis-status', 'Analyse en cours…');
     photoOnlyAnalysis = Boolean(draftPic) && !note;
     // The Android bridge sends text as meal context, separate from the image.
     const portionContext = 'Contexte du repas photographié : quantité consommée par une personne, non le volume du plat partagé. '
@@ -3210,12 +3253,41 @@ function analyzeDraftNow() {
     const text = draftPic ? portionContext + (mealText ? '\nDescription et quantités : ' + mealText : '') : mealText;
     host.analyzeMeal(pendingAnalysis, text, draftPic);
 }
+function useRememberedFood(text) {
+    if (draftPic) return false;
+    const part = splitFoodInput(text);
+    const food = exactCatalogueFood(part.name);
+    if (!food?.personal || part.usesVolume) return false;
+    const grams = part.grams ?? food.preferred.portion;
+    if (!Number.isFinite(grams) || grams <= 0 || grams > amounts.grammes[2]) return false;
+    const row = {aliment:food.label, categorie:food.category, grammes:grams};
+    nutrientKeys.forEach((key, i) => {
+        const per100 = food.values[i];
+        const value = Number.isFinite(per100) ? per100 * grams / 100 : null;
+        row[key] = value !== null && value <= amounts[key][2] ? Math.round(value * 1000) / 1000 : null;
+    });
+    byId('draft-note').value = food.label + part.suffix;
+    draftFromCatalogue = true;
+    draftNutrition = {aliments:[row], note:'Valeurs mémorisées · à vérifier.'};
+    message('draft-analysis-status','Mes aliments · aucun appel à l’IA');
+    drawNutrition();
+    updateDraft();
+    return true;
+}
 function scheduleAutoAnalysis() {
     stopAnalysisTimer();
-    if (!nutritionSupported || screen !== 'today' || draftAutoUsed || draftId || pendingAnalysis !== null
-        || !host.hasApiKey?.() || !byId('draft-spelling').hidden
-        || (!draftPic && byId('draft-note').value.trim().length < 3)) return;
-    analysisTimer = setTimeout(analyzeDraftNow, 3000);
+    if (!nutritionSupported || screen !== 'today' || draftId || pendingAnalysis !== null
+        || !byId('draft-spelling').hidden) return;
+    const text = byId('draft-note').value.trim();
+    if (!draftPic && text.length < 3) return;
+    const part = splitFoodInput(text);
+    if (!draftPic && !part.usesVolume && exactCatalogueFood(part.name)?.personal
+        && (part.grams === null || (part.grams > 0 && part.grams <= amounts.grammes[2]))) {
+        analysisTimer = setTimeout(() => {
+            if (screen === 'today' && !document.hidden && !draftId && byId('draft-note').value.trim() === text)
+                useRememberedFood(text);
+        }, 450);
+    } else if (!draftAutoUsed && host.hasApiKey?.()) analysisTimer = setTimeout(analyzeDraftNow, 3000);
 }
 byId('draft-analyze').addEventListener('click', analyzeDraftNow);
 // A caquelon alone provides no reliable measure of the eater's share.
@@ -3262,12 +3334,13 @@ window.addEventListener('nutrition-analysis', ({detail}) => {
             : 'L’IA n’a rien reconnu. Précise le type d’aliment ou ajoute-le manuellement.');
         return;
     }
-    const rows = foods.map(row => ({...row, categorie: row.categorie || 'autres'}));
+    const rows = foods.map(row => ({...row, aliment:canonicalFoodName(row.aliment), categorie: row.categorie || 'autres'}));
     const individualFondue = useIndividualFonduePortion(rows, photoOnlyAnalysis);
     const note = individualFondue
         ? 'Fondue : repère du catalogue de ' + shortFoods.get(1475).portion
             + ' g de fondue préparée pour une personne, modifiable. Le pain reste compté à part.'
         : detail.result.note || '';
+    draftFromCatalogue = false;
     draftNutrition = {aliments:rows, note};
     message('draft-analysis-status', individualFondue
         ? 'Fondue : portion individuelle par défaut · modifiable'
