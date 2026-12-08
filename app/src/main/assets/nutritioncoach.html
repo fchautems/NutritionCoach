@@ -571,6 +571,10 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
             <span class="row-icon"><svg aria-hidden="true"><use href="#nav-person"/></svg></span>
             <span>Restaurer un profil</span><span class="arrow" aria-hidden="true">›</span>
         </button>
+        <button id="api-key-settings" class="settings-row" type="button" hidden>
+            <span class="row-icon"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="15" r="4"/><path d="m11 12 8-8m-2 2 3 3m-6 0 2 2"/></svg></span>
+            <span id="api-key-label">Clé API OpenAI</span><span class="arrow" aria-hidden="true">›</span>
+        </button>
         <button id="check-update" class="settings-row" type="button">
             <span class="row-icon"><svg aria-hidden="true"><use href="#nav-update"/></svg></span>
             <span id="update-label">Vérifier les mises à jour</span><span class="arrow" aria-hidden="true">›</span>
@@ -1732,9 +1736,18 @@ byId('day-form').addEventListener('submit', event => {
 });
 byId('cancel-profile').addEventListener('click', renderToday);
 byId('back').addEventListener('click', returnToJournal);
+const apiKeyBridge = typeof host?.openApiKeySettings === 'function' && typeof host?.hasApiKey === 'function';
+function updateApiKeyStatus() {
+    byId('api-key-settings').hidden = !apiKeyBridge;
+    if (apiKeyBridge) byId('api-key-label').textContent = host.hasApiKey()
+        ? 'Clé API OpenAI · enregistrée' : 'Clé API OpenAI';
+}
+if (apiKeyBridge) byId('api-key-settings').addEventListener('click', () => host.openApiKeySettings());
+window.addEventListener('nutrition-api-key', updateApiKeyStatus);
 byId('settings-button').addEventListener('click', () => {
     updateStatus();
     updateWithingsStatus();
+    updateApiKeyStatus();
     byId('settings').showModal();
 });
 byId('edit-profile').addEventListener('click', () => { byId('settings').close(); openProfile(); });

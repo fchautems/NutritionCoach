@@ -6,3 +6,9 @@ L’interface 15 embarque les contrôles de l’interface distribuée 14 et acti
 1. Installer une APK signée avec le même certificat et dotée d’un code de version compatible. Ne pas désinstaller l’app existante pour faire ce test.
 2. Ouvrir Journal → Midi, puis l’icône galerie : les photos doivent s’ouvrir directement.
 3. Choisir une photo portrait, vérifier l’orientation de la miniature, puis rouvrir le sélecteur et annuler : l’aperçu précédent doit rester visible. Essayer « Retirer la photo » et vérifier que le journal n’a pas changé.
+
+## Clé API personnelle
+Dans Paramètres → Clé API OpenAI, la boîte Android permet d’enregistrer, remplacer ou supprimer sa propre clé. Le champ est masqué et n’est jamais prérempli. Le stockage local utilise AES-GCM avec une clé de chiffrement non exportée d’Android Keystore. La WebView reçoit uniquement un booléen de présence : ni clé brute dans le JavaScript, ni appel réseau. Vérifier sur appareil les trois opérations et le statut après relance. Un éventuel futur service partagé utilisera des clés côté serveur, pas une clé intégrée à l’APK.
+
+## Connexions reprises
+Le pont Withings présent sur main reste en place. Le suivi des pas reprend la branche existante feat/pas-android (Google Fit et NOLATR via Santé Connect, Android 14+, permission demandée depuis le journal). Aucune nouvelle intégration cloud ni permission automatique. Vérifier les compteurs sur le Pixel avec une source qui transmet effectivement ses pas.

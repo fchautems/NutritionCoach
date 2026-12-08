@@ -1,22 +1,30 @@
 package ch.nutritioncoach;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.health.connect.HealthConnectManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.View;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.Toast;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -25,7 +33,9 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -37,12 +47,15 @@ public final class MainActivity extends Activity {
 
     private static final int WITHINGS_PERMISSION = 42;
     private static final int PICK_MEAL_PHOTO = 43;
+    private static final int STEPS_PERMISSION = 44;
     private static final String REJECTED_VERSION = "rejected_interface_v1";
 
     private WebView web;
     private SharedPreferences prefs;
     private UiChannel channel;
     private JournalStore journal;
+    private ApiKeyStore apiKey;
+    private AlertDialog apiKeyDialog;
     private UiChannel.Package loading;
     private boolean loadingStaged;
     private boolean ready;
@@ -55,6 +68,8 @@ public final class MainActivity extends Activity {
     private volatile String withingsStatus = "idle";
     private volatile int withingsAdded;
     private boolean requestingWithings;
+    private LocalDate stepsPermissionDay;
+    private int stepsReadId;
     private boolean pickingPhoto;
     private int photoOpening;
     private int photoRequest;
@@ -69,6 +84,7 @@ public final class MainActivity extends Activity {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         prefs = getSharedPreferences("nutrition_coach", MODE_PRIVATE);
         journal = new JournalStore(prefs);
+        apiKey = new ApiKeyStore(getSharedPreferences("nutrition_credentials", MODE_PRIVATE));
         channel = new UiChannel(getFilesDir());
         withingsSupported = Build.VERSION.SDK_INT >= 34 && WithingsReader.available(this);
         try (InputStream stream = getAssets().open("nutritioncoach.html")) {
@@ -171,6 +187,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (withingsSupported && hasWeightPermission()) importWithings(false);
+        web.evaluateJavascript("window.dispatchEvent(new Event('nutrition-resume'))", null);
     }
 
     private boolean hasWeightPermission() {
@@ -224,6 +241,65 @@ public final class MainActivity extends Activity {
     private void setWithingsStatus(String status) {
         withingsStatus = status;
         web.evaluateJavascript("window.dispatchEvent(new Event('nutrition-withings'))", null);
+    }
+
+    private void announceApiKey() {
+        if (!isDestroyed()) web.evaluateJavascript("window.dispatchEvent(new Event('nutrition-api-key'))", null);
+    }
+
+    private void openApiKeySettings() {
+        if (isDestroyed() || !ready || apiKeyDialog != null) return;
+        EditText field = new EditText(this);
+        field.setHint("Clé API OpenAI");
+        field.setContentDescription("Clé API OpenAI");
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        field.setSingleLine(true);
+        field.setFilters(new InputFilter[]{new InputFilter.LengthFilter(512)});
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        field.setSaveEnabled(false);
+        FrameLayout container = new FrameLayout(this);
+        int pad = (int) (24 * getResources().getDisplayMetrics().density);
+        container.setPaddingRelative(pad, 0, pad, 0);
+        container.addView(field);
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("Clé API OpenAI")
+                .setMessage(apiKey.configured()
+                        ? "Une clé est enregistrée. Colle une nouvelle clé pour la remplacer."
+                        : "La clé est chiffrée sur ce téléphone. Elle n’est pas encore utilisée dans cette version.")
+                .setView(container)
+                .setNegativeButton("Annuler", null)
+                .setPositiveButton("Enregistrer", null);
+        if (apiKey.configured()) builder.setNeutralButton("Supprimer", null);
+        AlertDialog dialog = builder.create();
+        apiKeyDialog = dialog;
+        dialog.setOnDismissListener(ignored -> {
+            field.getText().clear();
+            apiKeyDialog = null;
+            announceApiKey();
+        });
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(ignored -> {
+            String value = field.getText().toString().trim();
+            if (value.length() < 12 || value.codePoints().anyMatch(c -> c <= 32 || c >= 127)) {
+                field.setError("Colle une clé API valide, sans espaces.");
+                return;
+            }
+            try {
+                apiKey.save(value);
+                dialog.dismiss();
+            } catch (GeneralSecurityException | IOException | RuntimeException e) {
+                field.setError("La clé n’a pas pu être chiffrée. Elle n’a pas été enregistrée.");
+            }
+        });
+        if (apiKey.configured()) {
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(ignored -> {
+                if (apiKey.clear()) dialog.dismiss();
+                else Toast.makeText(this, "La clé n’a pas pu être supprimée.", Toast.LENGTH_SHORT).show();
+            });
+        }
     }
 
     @SuppressWarnings("deprecation")
@@ -283,8 +359,57 @@ public final class MainActivity extends Activity {
                 + ",photo:" + (photo == null ? "null" : JSONObject.quote(photo)) + "}}))", null);
     }
 
+    private void readSteps(LocalDate day, boolean interactive) {
+        if (isDestroyed() || stepsPermissionDay != null) return;
+        int readId = ++stepsReadId;
+        LocalDate today = LocalDate.now();
+        if (day.isAfter(today) || day.isBefore(today.minusDays(29))) {
+            publishSteps(day, "out-of-range", null, null);
+            return;
+        }
+        if (Build.VERSION.SDK_INT < 34 || getSystemService(HealthConnectManager.class) == null) {
+            publishSteps(day, "unavailable", null, null);
+            return;
+        }
+        if (!hasStepsPermission()) {
+            publishSteps(day, "denied", null, null);
+            if (interactive) {
+                stepsPermissionDay = day;
+                requestPermissions(new String[]{StepsReader.PERMISSION}, STEPS_PERMISSION);
+            }
+            return;
+        }
+
+        StepsReader.read(getSystemService(HealthConnectManager.class), day, getMainExecutor(),
+                (fit, nolatr) -> {
+                    if (isDestroyed() || readId != stepsReadId) return;
+                    if (hasStepsPermission()) publishSteps(day, "done", fit, nolatr);
+                    else publishSteps(day, "denied", null, null);
+                }, result -> {
+                    if (!isDestroyed() && readId == stepsReadId) publishSteps(day, result, null, null);
+                });
+    }
+
+    private boolean hasStepsPermission() {
+        return checkSelfPermission(StepsReader.PERMISSION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void publishSteps(LocalDate day, String result, Long fit, Long nolatr) {
+        String payload = "{\"day\":" + JSONObject.quote(day.toString())
+                + ",\"status\":" + JSONObject.quote(result)
+                + ",\"fit\":" + fit + ",\"nolatr\":" + nolatr + "}";
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('nutrition-steps', {detail:"
+                + payload + "}))", null);
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
+        if (request == STEPS_PERMISSION) {
+            LocalDate day = stepsPermissionDay;
+            stepsPermissionDay = null;
+            if (day != null) readSteps(day, false);
+            return;
+        }
         if (request != WITHINGS_PERMISSION) return;
         requestingWithings = false;
         if (hasWeightPermission()) importWithings(false);
@@ -302,6 +427,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (apiKeyDialog != null) apiKeyDialog.dismiss();
         ui.removeCallbacksAndMessages(null);
         worker.shutdownNow();
         web.removeJavascriptInterface("NutritionHost");
@@ -354,6 +480,14 @@ public final class MainActivity extends Activity {
             return journal.saveGoal(kcal);
         }
 
+        @JavascriptInterface public boolean hasApiKey() {
+            return apiKey.configured();
+        }
+
+        @JavascriptInterface public void openApiKeySettings() {
+            ui.post(MainActivity.this::openApiKeySettings);
+        }
+
         @JavascriptInterface public void pickMealPhoto(int request) {
             ui.post(() -> openMealGallery(request));
         }
@@ -365,6 +499,16 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void importWithings() {
             ui.post(() -> MainActivity.this.importWithings(true));
+        }
+
+        @JavascriptInterface public void readSteps(String day, boolean interactive) {
+            if (day == null || day.length() != 10) return;
+            try {
+                LocalDate date = LocalDate.parse(day);
+                ui.post(() -> MainActivity.this.readSteps(date, interactive));
+            } catch (DateTimeParseException ignored) {
+                // The bridge only accepts ISO dates from the journal.
+            }
         }
 
         @JavascriptInterface public void ready(int opening) {

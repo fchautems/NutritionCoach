@@ -17,7 +17,7 @@ const oldState = {
 };
 
 function openApp(t, {data = structuredClone(oldState), detailed = true, day = today, withings = false,
-    readWithings, pickMealPhoto} = {}) {
+    readWithings, pickMealPhoto, apiKey, readSteps} = {}) {
     const errors = [];
     const virtualConsole = new VirtualConsole();
     virtualConsole.on('jsdomError', error => errors.push(error));
@@ -61,7 +61,16 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
                     return true;
                 }
             };
+            if (apiKey) {
+                window.NutritionHost.openApiKeySettings = apiKey.open;
+                window.NutritionHost.hasApiKey = apiKey.has;
+            }
             if (pickMealPhoto) window.NutritionHost.pickMealPhoto = pickMealPhoto;
+            if (readSteps) {
+                window.NutritionHost.readSteps = (day, interactive) => readSteps(day, interactive, result => {
+                    window.dispatchEvent(new window.CustomEvent('nutrition-steps', {detail: {day, ...result}}));
+                });
+            }
             if (withings) {
                 window.NutritionHost.withingsInfo = () => JSON.stringify({
                     available: true, status: data.withingsStatus || 'idle', added: data.withingsAdded ?? 1
@@ -100,6 +109,7 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
     const field = id => document.getElementById(id);
     return {
         field, data, document,
+        notifyApiKey: () => dom.window.dispatchEvent(new dom.window.Event('nutrition-api-key')),
         photo: detail => dom.window.dispatchEvent(new dom.window.CustomEvent('nutrition-photo', {detail})),
         back: () => dom.window.nutritionBack(),
         visible: id => !field(id).closest('[hidden]'),
@@ -1059,4 +1069,50 @@ test('n’affiche pas la galerie sur un ancien pont Android', t => {
     const app = openApp(t);
     app.document.querySelector('[data-meal="lunch"]').click();
     assert.equal(app.visible('meal-gallery-card'), false);
+});
+
+test('le réglage de clé ouvre une boîte native et affiche seulement le statut', t => {
+    let opened = 0, configured = false;
+    const app = openApp(t, {apiKey: {open: () => { opened++; }, has: () => configured}});
+    app.click('settings-button');
+    assert.equal(app.visible('api-key-settings'), true);
+    assert.equal(app.text('api-key-label'), 'Clé API OpenAI');
+    app.click('api-key-settings');
+    assert.equal(opened, 1);
+    configured = true;
+    app.notifyApiKey();
+    assert.equal(app.text('api-key-label'), 'Clé API OpenAI · enregistrée');
+});
+
+test('le réglage de clé reste caché sur l’ancienne version Android', t => {
+    const app = openApp(t);
+    app.click('settings-button');
+    assert.equal(app.visible('api-key-settings'), false);
+});
+
+test('lit les pas avec autorisation explicite et sépare les deux sources', t => {
+    const calls = [];
+    const app = openApp(t, {readSteps: (day, interactive, reply) => {
+        calls.push({day, interactive});
+        reply(interactive ? {status: 'done', fit: 5432, nolatr: null} : {status: 'denied'});
+    }});
+    assert.deepEqual(calls, [{day: today, interactive: false}]);
+    assert.match(app.text('steps-status'), /Autorise la lecture/);
+    app.click('steps-refresh');
+    assert.deepEqual(calls.at(-1), {day: today, interactive: true});
+    assert.match(app.text('fit-steps'), /^5\s432 pas$/);
+    assert.equal(app.text('nolatr-steps'), 'Aucun pas transmis');
+    assert.equal(app.text('total'), '247 kcal');
+});
+
+test('masque le résultat périmé en changeant de jour et distingue zéro des données absentes', t => {
+    const replies = [];
+    const app = openApp(t, {readSteps: (day, interactive, reply) => replies.push({day, interactive, reply})});
+    app.click('previous');
+    assert.equal(replies[1].day, '2026-11-06');
+    replies[0].reply({status: 'done', fit: 123, nolatr: 456});
+    assert.equal(app.visible('steps-counts'), false);
+    replies[1].reply({status: 'done', fit: 0, nolatr: 1234});
+    assert.equal(app.text('fit-steps'), '0 pas');
+    assert.match(app.text('nolatr-steps'), /^1\s234 pas$/);
 });
