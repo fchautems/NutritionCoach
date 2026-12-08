@@ -1153,3 +1153,40 @@ test('met la photo en tête et permet d’ajouter, modifier et supprimer', t => 
     assert.equal(app.visible('photo-log-section'), false);
     assert.equal(app.data.entries.length, 2);
 });
+
+test('personal API sends only the current draft on demand and shows a preview without changing calories', t => {
+    const sent = [];
+    const capture = {
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay: () => '[]',
+        savePhotoMeal: () => true, deletePhotoMeal: () => true,
+        supportsMealAnalysis: () => true, analyzeMeal: (...args) => sent.push(args)
+    };
+    const {document, field} = openApp(t, {capture});
+    const win = document.defaultView;
+    const note = field('draft-note');
+    const add = field('draft-analyze');
+    assert.equal(field('draft-analysis').hidden, false);
+    assert.equal(add.disabled, true);
+    note.value = 'Poulet curry';
+    note.dispatchEvent(new win.Event('input'));
+    assert.equal(sent.length, 0);
+    add.click();
+    add.click();
+    assert.deepEqual(sent, [[1, 'Poulet curry', '']]);
+    win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail: {
+        request: 1, status: 'ok', result: {aliments: [
+            {aliment: 'Poulet curry', grammes: 190, kcal: 340}
+        ], note: 'Portion estimée.'}
+    }}));
+    assert.match(field('draft-analysis-result').textContent, /Poulet curry.*340 kcal/);
+    assert.doesNotMatch(field('total').textContent, /340/);
+    add.click();
+    note.value = 'Riz';
+    note.dispatchEvent(new win.Event('input'));
+    win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail: {request: 2, status: 'quota'}}));
+    assert.equal(field('draft-analysis-result').hidden, true);
+    assert.equal(field('draft-analysis-status').hidden, true);
+    add.click();
+    win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail: {request: 3, status: 'quota'}}));
+    assert.match(field('draft-analysis-status').textContent, /Limite OpenAI/);
+});

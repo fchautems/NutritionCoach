@@ -492,6 +492,12 @@ button.shutter svg { width:2rem; height:2rem; }
                 </div>
                 <p id="draft-mic-help" class="hint" hidden>Utilise le micro du clavier pour dicter dans ce champ.</p>
                 <details id="draft-time-details"><summary>Heure</summary><label for="draft-time">Heure du repas</label><input id="draft-time" type="time" required></details>
+                <div id="draft-analysis" hidden>
+                    <button id="draft-analyze" type="button" aria-describedby="draft-analysis-hint">Analyser</button>
+                    <p id="draft-analysis-hint" class="hint">Envoie cette photo ou ce texte à OpenAI. L’appel utilise tes crédits API.</p>
+                    <p id="draft-analysis-status" class="hint" role="status" hidden></p>
+                    <div id="draft-analysis-result" aria-live="polite" hidden></div>
+                </div>
                 <button id="draft-add" class="primary" type="submit" disabled>Ajouter</button>
                 <div class="draft-edit-actions" id="draft-edit-actions" hidden>
                     <button id="draft-cancel" type="button">Annuler</button>
@@ -1223,6 +1229,16 @@ window.addEventListener('nutrition-resume', () => {
 
 const captureSupported = ['captureMealPhoto','pickMealPhoto','photoMealsForDay','savePhotoMeal','deletePhotoMeal']
     .every(method => typeof host?.[method] === 'function');
+const analysisSupported = typeof host?.supportsMealAnalysis === 'function'
+    && typeof host?.analyzeMeal === 'function' && host.supportsMealAnalysis();
+let analysisSerial = 0, pendingAnalysis = null;
+function clearAnalysis() {
+    pendingAnalysis = null;
+    const result = byId('draft-analysis-result');
+    result.replaceChildren();
+    result.hidden = true;
+    message('draft-analysis-status', '');
+}
 let draftDay = '', draftId = '', draftPic = '', draftPending = null;
 const photoOk = value => typeof value === 'string' && /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(value);
 function draftNow() {
@@ -1232,11 +1248,14 @@ function draftNow() {
 function updateDraft() {
     byId('draft-camera').disabled = byId('draft-gallery').disabled = draftPending !== null;
     byId('draft-add').disabled = draftPending !== null || (!draftPic && !byId('draft-note').value.trim());
+    byId('draft-analysis').hidden = !analysisSupported;
+    byId('draft-analyze').disabled = byId('draft-add').disabled || pendingAnalysis !== null;
     byId('draft-image').hidden = byId('draft-remove-image').hidden = !draftPic;
     if (draftPic) byId('draft-image').src = draftPic;
     else byId('draft-image').removeAttribute('src');
 }
 function fillDraft(row = null) {
+    clearAnalysis();
     draftId = row?.id || '';
     draftPic = photoOk(row?.photo) ? row.photo : '';
     draftPending = null;
@@ -1286,15 +1305,16 @@ function showPhotoJournal() {
 }
 function requestDraftPhoto(camera) {
     if (!captureSupported || draftPending !== null) return;
+    clearAnalysis();
     draftPending = ++photoRequest;
     updateDraft();
     if (camera) host.captureMealPhoto(draftPending); else host.pickMealPhoto(draftPending);
 }
 byId('draft-camera').addEventListener('click', () => requestDraftPhoto(true));
 byId('draft-gallery').addEventListener('click', () => requestDraftPhoto(false));
-byId('draft-note').addEventListener('input', updateDraft);
+byId('draft-note').addEventListener('input', () => { clearAnalysis(); updateDraft(); });
 byId('draft-mic').addEventListener('click', () => { byId('draft-mic-help').hidden = false; byId('draft-note').focus(); });
-byId('draft-remove-image').addEventListener('click', () => { draftPic = ''; updateDraft(); });
+byId('draft-remove-image').addEventListener('click', () => { draftPic = ''; clearAnalysis(); updateDraft(); });
 byId('draft-cancel').addEventListener('click', () => fillDraft());
 byId('draft-delete').addEventListener('click', () => {
     if (draftId && host.deletePhotoMeal(draftId)) { fillDraft(); showPhotoJournal(); message('draft-status','Repas supprimé.'); }
@@ -1309,6 +1329,60 @@ byId('draft-form').addEventListener('submit', event => {
     fillDraft(); showPhotoJournal();
     message('draft-status', edit ? 'Repas modifié.' : 'Repas ajouté.');
     byId('photo-log').querySelector('button')?.focus();
+});
+byId('draft-analyze').addEventListener('click', () => {
+    if (!analysisSupported || byId('draft-analyze').disabled) return;
+    clearAnalysis();
+    pendingAnalysis = ++analysisSerial;
+    updateDraft();
+    message('draft-analysis-status', 'Analyse en cours…');
+    host.analyzeMeal(pendingAnalysis, byId('draft-note').value.trim(), draftPic);
+});
+window.addEventListener('nutrition-analysis', ({detail}) => {
+    if (pendingAnalysis === null || detail?.request !== pendingAnalysis) return;
+    pendingAnalysis = null;
+    updateDraft();
+    const statuses = {
+        no_key: 'Ajoute ta clé dans Paramètres → Clé API OpenAI.',
+        key: 'Clé refusée ou accès au modèle indisponible. Vérifie la clé et ses droits.',
+        quota: 'Limite OpenAI atteinte. Vérifie le solde et les limites du projet API.',
+        limit: 'Limite locale de 10 essais par jour atteinte.',
+        busy: 'Une autre analyse se termine. Réessaie dans un instant.',
+        error: 'Analyse indisponible. Le repas reste modifiable et peut être ajouté sans analyse.'
+    };
+    const foods = detail.result?.aliments;
+    if (detail.status !== 'ok' || !Array.isArray(foods)) {
+        message('draft-analysis-status', statuses[detail.status] || statuses.error);
+        return;
+    }
+    if (!foods.length) {
+        message('draft-analysis-status', 'Aucun aliment reconnu. Ajoute une courte description.');
+        return;
+    }
+    message('draft-analysis-status', 'Estimation IA · aperçu uniquement');
+    const output = byId('draft-analysis-result');
+    const list = document.createElement('ul');
+    foods.forEach(item => {
+        const row = document.createElement('li');
+        const bits = [item.aliment];
+        if (Number.isFinite(item.grammes)) bits.push(Math.round(item.grammes) + ' g');
+        if (Number.isFinite(item.kcal)) bits.push('≈ ' + Math.round(item.kcal) + ' kcal');
+        row.textContent = bits.join(' · ');
+        list.append(row);
+    });
+    output.append(list);
+    if (foods.every(item => Number.isFinite(item.kcal))) {
+        const sum = document.createElement('strong');
+        sum.textContent = 'Total estimé : ≈ ' + Math.round(foods.reduce((a, item) => a + item.kcal, 0)) + ' kcal';
+        output.append(sum);
+    }
+    if (detail.result.note) {
+        const hint = document.createElement('p');
+        hint.className = 'hint';
+        hint.textContent = detail.result.note;
+        output.append(hint);
+    }
+    output.hidden = false;
 });
 window.addEventListener('nutrition-photo', ({detail}) => {
     if (screen !== 'today' || detail?.request !== draftPending) return;
@@ -1698,6 +1772,7 @@ function openProfile() {
 function updateStatus() {
     const info = JSON.parse(host.updateInfo());
     const messages = {
+        test_apk: 'Version API de test : mise à jour par APK uniquement.',
         idle: '', checking: 'Vérification en cours…', current: 'L’interface est à jour.',
         available: 'Version prête pour le prochain lancement. Tu peux aussi l’appliquer ici.',
         applied: 'La nouvelle interface est chargée.',
@@ -1707,6 +1782,7 @@ function updateStatus() {
     byId('interface-version').textContent = 'Version de l’interface ' + info.version;
     message('update-status', messages[info.status] || '');
     const update = byId('check-update');
+    update.hidden = info.status === 'test_apk';
     update.disabled = info.status === 'checking';
     update.dataset.action = info.status === 'available' ? 'apply' : 'check';
     byId('update-label').textContent = info.status === 'available' ? 'Appliquer la mise à jour'

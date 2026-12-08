@@ -13,6 +13,7 @@ import java.util.Arrays;
 
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
+import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.SecretKey;
 
 final class ApiKeyStore {
@@ -52,6 +53,25 @@ final class ApiKeyStore {
             }
         } finally {
             Arrays.fill(plaintext, (byte) 0);
+        }
+    }
+
+    String load() throws GeneralSecurityException, IOException {
+        String record = prefs.getString(RECORD, null);
+        if (record == null) return null;
+        String[] parts = record.split(":", -1);
+        if (parts.length != 2) throw new GeneralSecurityException("Invalid credential record");
+        KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
+        keyStore.load(null);
+        SecretKey key = (SecretKey) keyStore.getKey(ALIAS, null);
+        if (key == null) throw new GeneralSecurityException("Missing encryption key");
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)));
+        byte[] plain = cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP));
+        try {
+            return new String(plain, StandardCharsets.UTF_8);
+        } finally {
+            Arrays.fill(plain, (byte) 0);
         }
     }
 

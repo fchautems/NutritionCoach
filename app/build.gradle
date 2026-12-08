@@ -17,7 +17,7 @@ android {
     buildTypes {
         isolated {
             initWith debug
-            applicationIdSuffix '.isolated.photo'
+            applicationIdSuffix '.isolated.api'
         }
         preview {
             initWith debug

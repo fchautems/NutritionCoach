@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     private volatile String withingsStatus = "idle";
     private volatile int withingsAdded;
     private boolean requestingWithings;
+    private boolean mealAnalysisBusy;
     private LocalDate stepsPermissionDay;
     private int stepsReadId;
     private boolean pickingPhoto;
@@ -121,8 +122,13 @@ public final class MainActivity extends Activity {
         web.addJavascriptInterface(new Bridge(), "NutritionHost");
         setContentView(web);
 
-        UiChannel.Package staged = channel.staged();
-        openInterface(staged != null ? staged : channel.active(), staged != null);
+        if (personalAnalysisBuild()) {
+            status = "test_apk";
+            openInterface(null, false);
+        } else {
+            UiChannel.Package staged = channel.staged();
+            openInterface(staged != null ? staged : channel.active(), staged != null);
+        }
     }
 
     private void openInterface(UiChannel.Package candidate, boolean staged) {
@@ -166,7 +172,7 @@ public final class MainActivity extends Activity {
     }
 
     private void checkUpdate() {
-        if (isDestroyed() || !ready || "checking".equals(status)) return;
+        if (isDestroyed() || !ready || personalAnalysisBuild() || "checking".equals(status)) return;
         int currentVersion = Math.max(version, prefs.getInt(REJECTED_VERSION, 0));
         status = "checking";
         announceStatus();
@@ -272,7 +278,9 @@ public final class MainActivity extends Activity {
                 .setTitle("Clé API OpenAI")
                 .setMessage(apiKey.configured()
                         ? "Une clé est enregistrée. Colle une nouvelle clé pour la remplacer."
-                        : "La clé est chiffrée sur ce téléphone. Elle n’est pas encore utilisée dans cette version.")
+                        : personalAnalysisBuild()
+                          ? "Test personnel : utilise une clé de projet dédiée et limitée. Elle reste chiffrée ici et ne sert que quand tu touches Analyser."
+                          : "La clé est chiffrée sur ce téléphone. Elle n’est pas encore utilisée dans cette version.")
                 .setView(container)
                 .setNegativeButton("Annuler", null)
                 .setPositiveButton("Enregistrer", null);
@@ -307,6 +315,62 @@ public final class MainActivity extends Activity {
                 else Toast.makeText(this, "La clé n’a pas pu être supprimée.", Toast.LENGTH_SHORT).show();
             });
         }
+    }
+
+    private boolean personalAnalysisBuild() {
+        return "ch.nutritioncoach.isolated.api".equals(getPackageName());
+    }
+
+    private void publishAnalysis(int opening, int request, String outcome, JSONObject result) {
+        if (!ready || isDestroyed() || opening != loadId) return;
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('nutrition-analysis',{detail:{"
+                + "request:" + request + ",status:" + JSONObject.quote(outcome)
+                + ",result:" + (result == null ? "null" : result.toString()) + "}}))", null);
+    }
+
+    private void analyzeDraft(int request, String note, String photo) {
+        if (!personalAnalysisBuild() || isDestroyed() || !ready) return;
+        int opening = loadId;
+        if (mealAnalysisBusy) { publishAnalysis(opening, request, "busy", null); return; }
+        if (!apiKey.configured()) { publishAnalysis(opening, request, "no_key", null); return; }
+        mealAnalysisBusy = true;
+        worker.execute(() -> {
+            String status = "error";
+            JSONObject result = null;
+            try {
+                JSONObject payload = MealAnalysis.request(note, photo);
+                String key = apiKey.load();
+                if (key == null) {
+                    status = "no_key";
+                } else if (!reserveAnalysis()) {
+                    status = "limit";
+                } else {
+                    result = MealAnalysis.call(payload, key);
+                    status = "ok";
+                }
+            } catch (MealAnalysis.ProviderError e) {
+                status = e.status == 401 || e.status == 403 ? "key"
+                        : e.status == 429 ? "quota" : "error";
+            } catch (GeneralSecurityException e) {
+                status = "key";
+            } catch (IOException | JSONException | RuntimeException e) {
+                // No credentials, meal contents or raw service errors are logged or exposed.
+            }
+            final String outcome = status;
+            final JSONObject meal = result;
+            ui.post(() -> {
+                mealAnalysisBusy = false;
+                publishAnalysis(opening, request, outcome, meal);
+            });
+        });
+    }
+
+    // A local guard against surprise consumption, not a billing cap.
+    private boolean reserveAnalysis() {
+        SharedPreferences usage = getSharedPreferences("nutrition_api_usage", MODE_PRIVATE);
+        String day = LocalDate.now(java.time.ZoneOffset.UTC).toString();
+        int attempts = day.equals(usage.getString("day", "")) ? usage.getInt("attempts", 0) : 0;
+        return attempts < 10 && usage.edit().putString("day", day).putInt("attempts", attempts + 1).commit();
     }
 
     @SuppressWarnings("deprecation")
@@ -527,6 +591,14 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void openApiKeySettings() {
             ui.post(MainActivity.this::openApiKeySettings);
+        }
+
+        @JavascriptInterface public boolean supportsMealAnalysis() {
+            return personalAnalysisBuild();
+        }
+
+        @JavascriptInterface public void analyzeMeal(int request, String note, String photo) {
+            ui.post(() -> MainActivity.this.analyzeDraft(request, note, photo));
         }
 
         @JavascriptInterface public void captureMealPhoto(int request) {

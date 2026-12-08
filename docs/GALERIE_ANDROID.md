@@ -15,3 +15,23 @@ Le pont Withings présent sur main reste en place. Le suivi des pas reprend la b
 
 ## Accueil photo (interface 16)
 Le parcours de la maquette apparaît dans le journal natif : déclencheur centré, galerie en bas à droite, texte ou dictée clavier, ajout direct, crayon pour modifier et suppression. Les petites images et les descriptions sont enregistrées localement par date, séparément des calories du catalogue. Pas de valeur nutritionnelle fictive ni d’envoi de photo. Les connexions et les anciennes entrées restent disponibles. Le paquet de test NutritionCoach Photo est séparé de l’app existante et du premier APK de test.
+
+## Variante personnelle « NutritionCoach API Test »
+
+Cette APK isolée n'écrase ni l'application habituelle ni NutritionCoach Photo.
+Elle charge uniquement l'interface embarquée : pas de mise à jour web sur cet
+essai. La compilation preview habituelle ne permet aucun appel à OpenAI.
+Le bouton **Analyser** envoie uniquement la photo recompressée et/ou la
+description du brouillon à OpenAI, sans profil, poids, horaire, journal ni pas.
+Pas d'appel automatique, pas de relance automatique, 10 tentatives par jour
+au maximum dans cette installation. L'estimation n'est ni enregistrée ni
+décomptée dans le journal.
+
+Utiliser uniquement une clé de projet dédiée à ce test personnel, aux
+permissions limitées à Responses. La clé saisie est chiffrée par Android
+Keystore, n'est pas embarquée dans l'APK et n'est jamais transmise au JavaScript.
+Le client interroge l'URL OpenAI fixe en HTTPS, sans suivre de redirection.
+Cette variante ne doit pas servir à distribuer une clé OpenAI ni comme
+architecture de production : utiliser le service côté serveur pour cela.
+L'appel réel utilise les crédits API du projet. Aucun appel réel n'est lancé
+par les tests automatisés.
