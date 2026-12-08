@@ -1,9 +1,12 @@
 package ch.nutritioncoach;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -33,6 +36,7 @@ public final class MainActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
 
     private static final int WITHINGS_PERMISSION = 42;
+    private static final int PICK_MEAL_PHOTO = 43;
     private static final String REJECTED_VERSION = "rejected_interface_v1";
 
     private WebView web;
@@ -51,6 +55,9 @@ public final class MainActivity extends Activity {
     private volatile String withingsStatus = "idle";
     private volatile int withingsAdded;
     private boolean requestingWithings;
+    private boolean pickingPhoto;
+    private int photoOpening;
+    private int photoRequest;
 
     @Override
     @SuppressWarnings("deprecation")
@@ -219,6 +226,63 @@ public final class MainActivity extends Activity {
         web.evaluateJavascript("window.dispatchEvent(new Event('nutrition-withings'))", null);
     }
 
+    @SuppressWarnings("deprecation")
+    private void openMealGallery(int request) {
+        if (isDestroyed() || !ready) return;
+        if (pickingPhoto) {
+            sendMealPhoto(loadId, request, "busy", null);
+            return;
+        }
+        photoOpening = loadId;
+        photoRequest = request;
+        pickingPhoto = true;
+        try {
+            if (Build.VERSION.SDK_INT >= 33) {
+                try {
+                    startActivityForResult(MealPhotoPicker.photos(), PICK_MEAL_PHOTO);
+                    return;
+                } catch (ActivityNotFoundException unavailable) {
+                    // Use the document picker only where the photo picker is unavailable.
+                }
+            }
+            startActivityForResult(MealPhotoPicker.documents(), PICK_MEAL_PHOTO);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            pickingPhoto = false;
+            sendMealPhoto(photoOpening, request, "unavailable", null);
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        if (code != PICK_MEAL_PHOTO || !pickingPhoto || isDestroyed()) return;
+        pickingPhoto = false;
+        int opening = photoOpening, request = photoRequest;
+        Uri uri = data == null ? null : data.getData();
+        if (result != RESULT_OK || uri == null) {
+            sendMealPhoto(opening, request, "cancelled", null);
+            return;
+        }
+        worker.execute(() -> {
+            String photo = null;
+            try {
+                photo = MealPhotoPicker.preview(getContentResolver(), uri);
+            } catch (IOException | RuntimeException e) {
+                // The chosen document may have become unavailable.
+            }
+            String value = photo;
+            ui.post(() -> sendMealPhoto(opening, request, value == null ? "error" : "ready", value));
+        });
+    }
+
+    private void sendMealPhoto(int opening, int request, String result, String photo) {
+        if (isDestroyed() || !ready || opening != loadId) return;
+        web.evaluateJavascript("window.dispatchEvent(new CustomEvent('nutrition-photo',{detail:{"
+                + "request:" + request + ",status:" + JSONObject.quote(result)
+                + ",photo:" + (photo == null ? "null" : JSONObject.quote(photo)) + "}}))", null);
+    }
+
     @Override public void onRequestPermissionsResult(int request, String[] permissions, int[] grants) {
         super.onRequestPermissionsResult(request, permissions, grants);
         if (request != WITHINGS_PERMISSION) return;
@@ -288,6 +352,10 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public boolean saveGoal(String kcal) {
             return journal.saveGoal(kcal);
+        }
+
+        @JavascriptInterface public void pickMealPhoto(int request) {
+            ui.post(() -> openMealGallery(request));
         }
 
         @JavascriptInterface public String withingsInfo() {

@@ -17,7 +17,7 @@ const oldState = {
 };
 
 function openApp(t, {data = structuredClone(oldState), detailed = true, day = today, withings = false,
-    readWithings} = {}) {
+    readWithings, pickMealPhoto} = {}) {
     const errors = [];
     const virtualConsole = new VirtualConsole();
     virtualConsole.on('jsdomError', error => errors.push(error));
@@ -61,6 +61,7 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
                     return true;
                 }
             };
+            if (pickMealPhoto) window.NutritionHost.pickMealPhoto = pickMealPhoto;
             if (withings) {
                 window.NutritionHost.withingsInfo = () => JSON.stringify({
                     available: true, status: data.withingsStatus || 'idle', added: data.withingsAdded ?? 1
@@ -99,6 +100,7 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
     const field = id => document.getElementById(id);
     return {
         field, data, document,
+        photo: detail => dom.window.dispatchEvent(new dom.window.CustomEvent('nutrition-photo', {detail})),
         back: () => dom.window.nutritionBack(),
         visible: id => !field(id).closest('[hidden]'),
         text: id => field(id).textContent,
@@ -1028,4 +1030,33 @@ test('confirme une saisie manuelle seulement après son enregistrement', t => {
         entries: [...oldState.entries, {id: 'added', date, meal: 'dinner', name: 'Soupe maison', kcal: 180}]
     });
     assert.match(app.text('meal-entries'), /Soupe maison/);
+});
+
+test('ouvre la galerie native, gère le retour et conserve le journal', t => {
+    const requests = [];
+    const app = openApp(t, {pickMealPhoto: id => requests.push(id)});
+    app.document.querySelector('[data-meal="lunch"]').click();
+    assert.equal(app.visible('meal-gallery-card'), true);
+    app.click('meal-gallery');
+    app.click('meal-gallery');
+    assert.deepEqual(requests, [1]);
+    assert.equal(app.field('meal-gallery').disabled, true);
+    app.photo({request: 12, status: 'ready', photo: 'data:image/jpeg;base64,abcd'});
+    assert.equal(app.visible('meal-photo-preview'), false);
+    app.photo({request: 1, status: 'ready', photo: 'data:image/jpeg;base64,abcd'});
+    assert.equal(app.visible('meal-photo-preview'), true);
+    assert.equal(app.field('meal-photo-preview').getAttribute('src'), 'data:image/jpeg;base64,abcd');
+    app.click('meal-gallery');
+    app.photo({request: 2, status: 'cancelled'});
+    assert.equal(app.visible('meal-photo-preview'), true);
+    assert.equal(app.field('meal-gallery').disabled, false);
+    app.click('clear-meal-photo');
+    assert.equal(app.visible('meal-photo-preview'), false);
+    assert.equal(app.data.entries.length, 2);
+});
+
+test('n’affiche pas la galerie sur un ancien pont Android', t => {
+    const app = openApp(t);
+    app.document.querySelector('[data-meal="lunch"]').click();
+    assert.equal(app.visible('meal-gallery-card'), false);
 });

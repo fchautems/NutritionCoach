@@ -208,6 +208,8 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
 #birthday { margin-top: .75rem; background: #f7eddb; color: var(--ink); }
 
 @media (max-width: 350px) { .pair { grid-template-columns: 1fr; gap: 0; } }
+#meal-gallery-card { margin: .75rem 0; }
+#meal-photo-preview { margin-top: .65rem; display: block; width: 100%; max-height: 15rem; object-fit: contain; border-radius: .7rem; }
 </style>
 </head>
 <body>
@@ -337,6 +339,7 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
         <p class="eyebrow spaced">PREMIER PAS</p>
         <h1 id="profile-title" tabindex="-1">Ton profil</h1>
         <p class="intro">Renseigne tes infos pour ouvrir ton journal.</p>
+        <button id="restore-first-profile" class="link-button spaced" type="button" hidden>Restaurer un profil sauvegardé</button>
         <form id="profile-form">
           <div class="card panel">
             <label for="first-name">Prénom</label>
@@ -459,6 +462,16 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
             <button id="goal-button" class="goal" type="button"></button>
         </div>
 
+        <section id="steps" class="card panel spaced" aria-labelledby="steps-title" hidden>
+            <h2 id="steps-title">Pas</h2>
+            <p id="steps-status" class="hint" role="status" hidden></p>
+            <div id="steps-counts" aria-live="polite" hidden>
+                <p>Google Fit · <strong id="fit-steps"></strong></p>
+                <p>NOLATR · <strong id="nolatr-steps"></strong></p>
+            </div>
+            <button id="steps-refresh" class="link-button" type="button" hidden>Actualiser</button>
+        </section>
+
         <section aria-labelledby="quick-meal-title">
             <h2 id="quick-meal-title" class="section-title">Ajouter un aliment</h2>
             <p class="meal-help">Choisis le repas du jour affiché.</p>
@@ -480,6 +493,15 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
             <h1 id="meal-title" tabindex="-1"></h1>
             <p id="meal-date"></p>
         </header>
+
+        <section id="meal-gallery-card" class="card panel" aria-label="Photo du repas" hidden>
+            <button id="meal-gallery" class="icon-button" type="button" aria-label="Choisir une photo" title="Choisir une photo">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8" cy="9" r="1.4"/><path d="m21 16-5-5-7 9"/></svg>
+            </button>
+            <img id="meal-photo-preview" alt="Photo sélectionnée pour ce repas" hidden>
+            <p id="meal-gallery-status" class="hint" role="status" hidden></p>
+            <button id="clear-meal-photo" class="link-button" type="button" hidden>Retirer la photo</button>
+        </section>
 
         <details id="meal-saved" class="meal-saved card" hidden>
             <summary id="meal-saved-title"></summary>
@@ -540,6 +562,14 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
         <button id="edit-profile" class="settings-row" type="button">
             <span class="row-icon"><svg aria-hidden="true"><use href="#nav-person"/></svg></span>
             <span>Modifier mon profil</span><span class="arrow" aria-hidden="true">›</span>
+        </button>
+        <button id="export-profile" class="settings-row" type="button" hidden>
+            <span class="row-icon"><svg aria-hidden="true"><use href="#nav-person"/></svg></span>
+            <span>Sauvegarder mon profil</span><span class="arrow" aria-hidden="true">›</span>
+        </button>
+        <button id="restore-profile" class="settings-row" type="button" hidden>
+            <span class="row-icon"><svg aria-hidden="true"><use href="#nav-person"/></svg></span>
+            <span>Restaurer un profil</span><span class="arrow" aria-hidden="true">›</span>
         </button>
         <button id="check-update" class="settings-row" type="button">
             <span class="row-icon"><svg aria-hidden="true"><use href="#nav-update"/></svg></span>
@@ -640,6 +670,8 @@ button.icon-button { width: 3rem; padding: 0; display: inline-grid; place-items:
 <script>
 'use strict';
 const host = window.NutritionHost;
+const stepsBridge = typeof host?.readSteps === 'function';
+const profileBackupBridge = typeof host?.profileBackup === 'function';
 const detailedProfile = host && typeof host.saveProfileDetails === 'function';
 const byId = id => document.getElementById(id);
 const meals = [
@@ -1098,6 +1130,42 @@ function mealButton(meal, entries) {
     return button;
 }
 
+function refreshSteps(interactive = false) {
+    if (!stepsBridge) return;
+    byId('steps').hidden = false;
+    byId('steps-counts').hidden = true;
+    byId('steps-refresh').hidden = true;
+    message('steps-status', 'Lecture des pas…');
+    host.readSteps(dateKey(date), interactive);
+}
+
+function showSteps(event) {
+    const {day, status, fit, nolatr} = event.detail;
+    if (screen !== 'today' || day !== dateKey(date)) return;
+    const messages = {
+        denied: 'Autorise la lecture des pas dans Santé Connect.',
+        unavailable: 'Le suivi des pas requiert Santé Connect sur Android 14 ou plus.',
+        'out-of-range': 'Les pas sont consultables pour les 30 derniers jours.',
+        error: 'La lecture des pas a échoué.'
+    };
+    byId('steps-counts').hidden = status !== 'done';
+    if (status === 'done') {
+        const label = count => count === null ? 'Aucun pas transmis' : formatted(count) + ' pas';
+        byId('fit-steps').textContent = label(fit);
+        byId('nolatr-steps').textContent = label(nolatr);
+    }
+    message('steps-status', messages[status] || '');
+    const button = byId('steps-refresh');
+    button.hidden = status === 'unavailable' || status === 'out-of-range';
+    button.textContent = status === 'denied' ? 'Autoriser la lecture' : 'Actualiser';
+}
+
+byId('steps-refresh').addEventListener('click', () => refreshSteps(true));
+window.addEventListener('nutrition-steps', showSteps);
+window.addEventListener('nutrition-resume', () => {
+    if (screen === 'today') refreshSteps();
+});
+
 function renderToday() {
     show('today');
     const today = dateKey(new Date());
@@ -1111,6 +1179,7 @@ function renderToday() {
     byId('day').textContent = dayLabel;
     byId('choose-day').setAttribute('aria-label', dayLabel + ' · Choisir la date du journal');
     byId('return-today').hidden = isToday;
+    refreshSteps();
     const entries = dayEntries();
     const total = sum(entries);
     const goal = state.goal;
@@ -1167,7 +1236,43 @@ function renderMealEntries() {
     listEntries(byId('meal-entries'), entries);
 }
 
+const photoPickerBridge = typeof host?.pickMealPhoto === 'function';
+let photoRequest = 0;
+let pendingPhoto = null;
+function resetMealPhoto() {
+    pendingPhoto = null;
+    const image = byId('meal-photo-preview');
+    image.hidden = true;
+    image.removeAttribute('src');
+    byId('clear-meal-photo').hidden = true;
+    byId('meal-gallery').disabled = false;
+    message('meal-gallery-status', '');
+}
+byId('meal-gallery').addEventListener('click', () => {
+    if (!photoPickerBridge || pendingPhoto !== null) return;
+    pendingPhoto = ++photoRequest;
+    byId('meal-gallery').disabled = true;
+    host.pickMealPhoto(pendingPhoto);
+});
+byId('clear-meal-photo').addEventListener('click', resetMealPhoto);
+window.addEventListener('nutrition-photo', ({detail}) => {
+    if (screen !== 'meal' || detail?.request !== pendingPhoto) return;
+    pendingPhoto = null;
+    byId('meal-gallery').disabled = false;
+    if (detail.status === 'cancelled') return;
+    if (detail.status === 'ready' && /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(detail.photo)) {
+        const image = byId('meal-photo-preview');
+        image.src = detail.photo;
+        image.hidden = false;
+        byId('clear-meal-photo').hidden = false;
+        message('meal-gallery-status', 'Aperçu local uniquement. La photo n’est pas encore ajoutée au journal ni analysée.');
+    } else {
+        message('meal-gallery-status', 'Impossible d’ouvrir cette photo.');
+    }
+});
 function openMeal(meal) {
+    resetMealPhoto();
+    byId('meal-gallery-card').hidden = !photoPickerBridge;
     currentMeal = meal;
     byId('meal-title').textContent = meal.label;
     byId('meal-date').textContent = capital(dateFormat.format(date));
@@ -1428,6 +1533,7 @@ function openProfile() {
         renderProfileDetails();
     }
     byId('cancel-profile').hidden = !profile;
+    byId('restore-first-profile').hidden = !profileBackupBridge || !!profile;
     byId('profile').querySelector('.eyebrow').hidden = !!profile;
     byId('profile').querySelector('.intro').hidden = !!profile;
     message('profile-error', '');
@@ -1632,6 +1738,18 @@ byId('settings-button').addEventListener('click', () => {
     byId('settings').showModal();
 });
 byId('edit-profile').addEventListener('click', () => { byId('settings').close(); openProfile(); });
+if (profileBackupBridge) {
+    byId('export-profile').hidden = false;
+    byId('restore-profile').hidden = false;
+    byId('export-profile').addEventListener('click', () => host.profileBackup(false));
+    byId('restore-profile').addEventListener('click', () => host.profileBackup(true));
+    byId('restore-first-profile').addEventListener('click', () => host.profileBackup(true));
+    window.addEventListener('nutrition-profile-restored', () => {
+        if (byId('settings').open) byId('settings').close();
+        readState();
+        renderToday();
+    });
+}
 byId('check-update').addEventListener('click', () => {
     if (byId('check-update').dataset.action === 'apply') host.applyUpdate();
     else host.checkUpdate();
