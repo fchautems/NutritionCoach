@@ -1,6 +1,6 @@
 {
   "protocol": 2,
-  "version": 24,
-  "sha256": "7e15a702d8bd48d40341cb89db4077b5fb696d31ff9a5a5d39732ff86523e08b",
-  "signature": "MEYCIQDD+ssfJCptJ2F1NTMKtFQLjFzwSiuFJf3F3wUWvnjLEAIhAPgHR3TuvPKljV1rOUHq3UrZelg1Vp1WZ9R/9iAtLErS"
+  "version": 25,
+  "sha256": "0d4c0967ec9f66738ad4ee49d36a70727b1e2d444b7488423668d9e269fc4c38",
+  "signature": "MEUCIQCHKwd3vRs1aKzEt5Jum7CcpXSZPnjFOngfm9aqMXKdjQIgWx3WPJ6bWZsOZROw8emZYt6/MkRzUof6bIl4SQ59Wi0="
 }
