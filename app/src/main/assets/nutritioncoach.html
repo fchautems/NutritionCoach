@@ -248,6 +248,10 @@ button.shutter svg { width:2rem; height:2rem; }
 #food-edit-extras, #food-edit-details { margin:.65rem 0; }
 #food-edit-title:focus { outline:none; }
 #food-edit-weight input { box-sizing:border-box; width:100%; }
+#food-portion-choices { display:flex; flex-wrap:wrap; gap:.4rem; margin:.25rem 0; }
+#food-portion-choices button { min-height:44px; padding:.35rem .65rem; }
+#food-portion-choices button[aria-pressed="true"] { background:var(--blue,#415780); color:white; }
+#food-portion-reference { min-height:44px; text-align:left; }
 #food-edit-suggestions { max-height:13rem; overflow-y:auto; }
 #food-edit-actions { justify-content:space-between; }
 #draft-spelling-options { display:flex; flex-wrap:wrap; gap:.35rem; margin-bottom:.45rem; }
@@ -652,12 +656,18 @@ button.shutter svg { width:2rem; height:2rem; }
         <input id="food-edit-name" type="text" maxlength="150" required autocomplete="off" placeholder="Ex. crevettes"
                role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="food-edit-suggestions">
         <ul id="food-edit-suggestions" role="listbox" aria-label="Suggestions du catalogue" hidden></ul>
-        <div id="food-edit-weight"></div>
+        <div id="food-portion" hidden>
+            <label id="food-portion-label">Portion estimée</label>
+            <div id="food-portion-choices" role="group" aria-labelledby="food-portion-label"></div>
+            <button id="food-portion-reference" class="link-button" type="button" hidden></button>
+        </div>
+        <div id="food-edit-weight-main"></div>
         <p id="food-edit-feedback" class="hint" role="status" hidden></p>
         <button id="food-edit-confirm" type="submit" class="primary">Valider</button>
         <button id="food-edit-free" type="button" hidden>Garder sans estimation</button>
         <details id="food-edit-details">
             <summary>Détails nutritionnels</summary>
+            <div id="food-edit-weight-details"></div>
             <label for="food-edit-category">Catégorie</label>
             <select id="food-edit-category"></select>
             <p class="hint">Valeurs pour cette portion. Une case vide reste inconnue.</p>
@@ -1388,10 +1398,12 @@ function drawNutrition() {
             row.className = 'nutrition-food-row';
             const main = document.createElement('div');
             const name = document.createElement('strong');
-            name.textContent = item.aliment;
+            const portion = parsePortionName(item.aliment);
+            name.textContent = portion?.name || item.aliment;
             const values = document.createElement('small');
             const bits = [];
-            if (Number.isFinite(item.grammes)) bits.push(formatNutrition.format(item.grammes) + ' g');
+            if (portion) bits.push(portionLabelText(portion,portion.amount));
+            else if (Number.isFinite(item.grammes)) bits.push(formatNutrition.format(item.grammes) + ' g');
             if (Number.isFinite(item.kcal)) bits.push('≈ ' + formatNutrition.format(item.kcal) + ' kcal');
             values.textContent = bits.join(' · ') || 'Valeurs inconnues';
             main.append(name, values);
@@ -1439,7 +1451,7 @@ const foodFields = Object.fromEntries(Object.entries(amounts).map(([key, [name, 
     input.id = 'food-value-' + key;
     input.type = 'number'; input.min = 0; input.max = max; input.step = 'any'; input.inputMode = 'decimal';
     wrapper.append(input);
-    byId(key === 'grammes' ? 'food-edit-weight'
+    byId(key === 'grammes' ? 'food-edit-weight-main'
         : ['sucres','satures','sel'].includes(key) ? 'food-edit-extras-fields' : 'food-edit-fields').append(wrapper);
     return [key, input];
 }));
@@ -2698,6 +2710,46 @@ const osavFoodCatalogue = [
 const shortFoods = new Map(foods.flatMap(food => food.states.map((weighing, index) =>
     [weighing.id, {label:portionLabel(food, weighing), portion:weighing.portion, presets:weighing.presets, index}])));
 const nutrientKeys = ['kcal','proteines','glucides','lipides','fibres','sucres','satures','sel'];
+// Store the readable portion in the existing label. Older Android builds and JSON backups already preserve it.
+const portionFormat = new Intl.NumberFormat('fr-CH',{maximumFractionDigits:3,useGrouping:false});
+const portionUnits = [
+    ['part','parts'],['tranche','tranches'],['bol','bols'],['pièce','pièces'],['verre','verres'],
+    ['assiette','assiettes'],['tasse','tasses'],['cuillère','cuillères'],['portion','portions'],
+    ['pot','pots'],['biscuit','biscuits'],['morceau','morceaux'],['scoop','scoops']
+];
+const PORTION_PROMPT = 'Pour chaque aliment, indique un repère plausible dans le nom : Pizza (1/4 de pizza), Pain (2 tranches), Soupe (1 bol). Ne devine pas le plat entier s’il est invisible. Grammes et nutriments doivent décrire la même portion consommée. Respecte les quantités explicites ; omets le repère en cas de doute.';
+function parsePortionName(label) {
+    if (typeof label !== 'string') return null;
+    const m = label.trim().match(/^(.+?)\s*\((\d+(?:[.,]\d+)?(?:\/[2-9]|\/1[02]|\/16)?|[¼½¾⅛⅜⅝⅞])\s+([^()]{1,45})\)$/u);
+    if (!m) return null;
+    const symbols = {'¼':.25,'½':.5,'¾':.75,'⅛':.125,'⅜':.375,'⅝':.625,'⅞':.875};
+    const pair = m[2].split('/').map(x=>Number(x.replace(',','.')));
+    const amount = symbols[m[2]] ?? (pair[0] / (pair[1] || 1));
+    if (!Number.isFinite(amount) || amount <= 0 || amount > 40) return null;
+    if (amount < 1 && /^(?:de |d['’]|du |de la |des )[\p{L}][\p{L}\p{M}'’ -]*$/iu.test(m[3])) {
+        return {name:m[1].trim(),amount,whole:m[3].trim()};
+    }
+    const u = searchKey(m[3]);
+    const unit = portionUnits.find(pair=>pair.some(x=>searchKey(x)===u));
+    return unit ? {name:m[1].trim(),amount,unit} : null;
+}
+function portionLabelText(info, amount) {
+    const fractions = new Map([[.125,'⅛'],[.25,'¼'],[.375,'⅜'],[.5,'½'],[.625,'⅝'],[.75,'¾'],[.875,'⅞']]);
+    // Use familiar glyphs where exact; an original uncommon fraction retains its exact denominator.
+    const pretty = fractions.get(amount) || (info.whole && !Number.isInteger(amount)
+        ? ([2,3,4,5,6,7,8,9,10,12,16].map(d=>[Math.round(d*amount),d])
+            .find(([n,d])=>n>0 && Math.abs(n/d-amount)<1e-9)?.join('/') || portionFormat.format(amount))
+        : portionFormat.format(amount));
+    return pretty + ' ' + (info.whole || info.unit[amount > 1 ? 1 : 0]);
+}
+function foodIdentity(label) {
+    return canonicalFoodName(parsePortionName(label)?.name || label);
+}
+function portionInfo(row) {
+    if (!row || !Number.isFinite(row.grammes) || row.grammes <= 0 || !nutrientKeys.some(k=>Number.isFinite(row[k]))) return null;
+    return parsePortionName(row.aliment) || {name:row.aliment,amount:1,unit:['portion','portions'],generic:true};
+}
+
 const foodTokens = value => searchKey(value).split(' ').filter(word =>
     word && !['a','au','aux','de','des','du','d','l','le','la','les','en'].includes(word));
 const officialFoodIndex = osavFoodCatalogue.map(([id,name,aliases,category,...values]) => {
@@ -2713,7 +2765,7 @@ function readPersonalCatalogue() {
     try { if (typeof host?.personalFoods === 'function') saved = JSON.parse(host.personalFoods()); } catch (_) {}
     const personal = new Map();
     for (const [id, food] of Object.entries(saved || {})) {
-        const label = canonicalFoodName(food.name);
+        const label = foodIdentity(food.name);
         const key = searchKey(label);
         if (personal.has(key) && food.name !== label) continue;
         personal.set(key, {id, label, key, exact:[key], groups:[foodTokens(label)],
@@ -2723,6 +2775,87 @@ function readPersonalCatalogue() {
     foodEditIndex = [...officialFoodIndex,...personal.values()];
 }
 readPersonalCatalogue();
+let editorPortion = null, portionChoice = null, portionReference = null;
+function markPortionChoice() {
+    for (const button of byId('food-portion-choices').children) {
+        button.setAttribute('aria-pressed', String(Number(button.dataset.amount) === portionChoice));
+    }
+}
+function resetPortionEditor() {
+    editorPortion = null;
+    portionChoice = null;
+    portionReference = null;
+    byId('food-portion').hidden = true;
+    byId('food-portion-reference').hidden = true;
+    byId('food-portion-choices').replaceChildren();
+    byId('food-edit-weight-main').append(...byId('food-edit-weight-details').children);
+}
+function showPortionEditor(info) {
+    resetPortionEditor();
+    if (!info) return;
+    editorPortion = info;
+    portionReference = editorOriginal;
+    if (!info.generic) {
+        portionChoice = info.amount;
+        byId('food-edit-weight-details').prepend(...byId('food-edit-weight-main').children);
+    }
+    const values = info.whole ? (info.amount === .125 || info.amount === .25 || info.amount === .5
+        ? [.125,.25,.5] : [.125,info.amount,.5])
+        : info.amount <= 1 ? [.5,1,2] : [Math.max(.5,info.amount-1),info.amount,info.amount+1];
+    const choices = [...new Set(values)].sort((a,b)=>a-b);
+    if (!info.whole && !choices.includes(info.amount)) choices[0]=info.amount;
+    for (const amount of choices) {
+        const b=document.createElement('button');
+        b.type='button'; b.dataset.amount=amount;
+        b.textContent = info.whole ? portionLabelText(info,amount).split(' ')[0] : portionLabelText(info,amount);
+        if (info.whole) b.setAttribute('aria-label',portionLabelText(info,amount));
+        b.onclick=()=>applyPortionChoice(amount);
+        byId('food-portion-choices').append(b);
+    }
+    byId('food-portion-label').textContent = info.whole ? 'Part du plat' : 'Quantité';
+    byId('food-portion').hidden = false;
+    markPortionChoice();
+
+    // Do not assume two similar plates came from the same recipe. Reuse on deliberate tap only.
+    const before = byId('draft-time').value;
+    if (!info.generic) {
+        const prior = savedPhotoRows.filter(meal => meal.id !== draftId && meal.time < before)
+            .flatMap(meal => (meal.nutrition?.aliments || []).map(row => ({time:meal.time,row, info:portionInfo(row)})))
+            .find(p => p.info && !p.info.generic && searchKey(p.info.name)===searchKey(info.name)
+                && Boolean(p.info.whole)===Boolean(info.whole)
+                && (info.whole || p.info.unit[0]===info.unit[0]));
+        if (prior) {
+            const button=byId('food-portion-reference');
+            button.textContent='Même plat qu’à ' + prior.time;
+            button.hidden=false;
+            button.onclick=()=>{
+                const grams=prior.row.grammes * info.amount / prior.info.amount;
+                if (!Number.isFinite(grams) || grams < 1 || grams > amounts.grammes[2]) return;
+                portionReference={grammes:grams};
+                for (const key of nutrientKeys) portionReference[key]=Number.isFinite(prior.row[key])
+                    ? prior.row[key]*info.amount/prior.info.amount : null;
+                applyPortionChoice(portionChoice ?? info.amount);
+                message('food-edit-feedback','Estimation basée sur le repas de ' + prior.time + '.');
+            };
+        }
+    }
+}
+function applyPortionChoice(amount) {
+    if (!editorPortion || !portionReference || !sameFoodName()) return;
+    const grams = Math.round(portionReference.grammes * amount / editorPortion.amount * 1000)/1000;
+    if (grams <= 0 || grams > amounts.grammes[2]) return;
+    const current = foodFields.grammes.valueAsNumber;
+    // Manual nutrient edits remain proportional to the amount at which they were entered.
+    for (const key of editorTouched) {
+        const v=foodFields[key].valueAsNumber;
+        if (Number.isFinite(v)&&current>0) foodFields[key].value=Math.round(v*grams/current*1000)/1000;
+    }
+    portionChoice=amount;
+    foodFields.grammes.value=grams;
+    refreshFoodAmounts();
+    refreshFoodEditConfirm(false);
+    markPortionChoice();
+}
 let selectedCatalogueFood = null;
 let pendingFoodEdit = null;
 function setFoodEditBusy(busy) {
@@ -2739,7 +2872,7 @@ function stopFoodEdit() {
     setFoodEditBusy(false);
 }
 function exactCatalogueFood(name) {
-    const key = searchKey(canonicalFoodName(name));
+    const key = searchKey(foodIdentity(name));
     if (!key) return null;
     const canonical = foodEditIndex.filter(item => item.key === key);
     if (canonical.length) return canonical.length === 1 ? canonical[0] : null;
@@ -2747,6 +2880,7 @@ function exactCatalogueFood(name) {
     return alternatives.length === 1 ? alternatives[0] : null;
 }
 function useCatalogueFood(food) {
+    resetPortionEditor();
     selectedCatalogueFood = food;
     foodEditName.value = food.label;
     editorTouched = new Set();
@@ -2872,23 +3006,25 @@ function openFoodEdit(i) {
     selectedCatalogueFood = null;
     byId('food-edit-title').textContent = editorOriginal ? 'Modifier l’aliment' : 'Ajouter un aliment';
     dismissFoodSuggestions();
-    foodEditName.value = editorOriginal?.aliment || '';
+    const info = portionInfo(editorOriginal);
+    foodEditName.value = info?.name || editorOriginal?.aliment || '';
     byId('food-edit-category').value = editorOriginal?.categorie || 'autres';
     for (const [key, field] of Object.entries(foodFields)) field.value = editorOriginal?.[key] ?? '';
     byId('food-edit-delete').hidden = !editorOriginal;
     byId('food-edit-details').open = false;
     byId('food-edit-extras').open = false;
     message('food-edit-feedback', '');
+    showPortionEditor(info);
     refreshFoodEditConfirm(false);
     byId('food-edit').showModal();
 }
 function sameFoodName() {
-    return editorOriginal && canonicalFoodText(foodEditName.value).trim().toLocaleLowerCase('fr')
-        === canonicalFoodText(editorOriginal.aliment).trim().toLocaleLowerCase('fr');
+    return editorOriginal && searchKey(foodIdentity(foodEditName.value)) === searchKey(foodIdentity(editorOriginal.aliment));
 }
 function refreshFoodAmounts() {
     const grams = foodFields.grammes.valueAsNumber;
-    const base = editorOriginal?.grammes;
+    const reference = portionReference || editorOriginal;
+    const base = reference?.grammes;
     for (const [index,key] of nutrientKeys.entries()) {
         if (editorTouched.has(key)) continue;
         let value = null;
@@ -2896,18 +3032,21 @@ function refreshFoodAmounts() {
             const per100 = selectedCatalogueFood.values[index];
             if (Number.isFinite(grams) && per100 !== null) value = per100 * grams / 100;
         } else if (sameFoodName() && (!Number.isFinite(grams) || !Number.isFinite(base) || base <= 0)) {
-            value = editorOriginal[key];
-        } else if (sameFoodName() && Number.isFinite(editorOriginal[key])) {
-            value = editorOriginal[key] * grams / base;
+            value = reference[key];
+        } else if (sameFoodName() && Number.isFinite(reference[key])) {
+            value = reference[key] * grams / base;
         }
         foodFields[key].value = Number.isFinite(value) ? Math.round(value * 1000) / 1000 : '';
     }
 }
 foodFields.grammes.addEventListener('input', () => {
+    portionChoice = null;
+    markPortionChoice();
     refreshFoodAmounts();
     refreshFoodEditConfirm(false);
 });
 function updateFoodName() {
+    resetPortionEditor();
     const catalogWasSelected = selectedCatalogueFood !== null;
     selectedCatalogueFood = null;
     if (catalogWasSelected) {
@@ -2933,7 +3072,9 @@ byId('food-edit-delete').addEventListener('click', () => {
 });
 function editorRow() {
     const name = foodEditName.value.trim();
-    const result = {aliment:name, categorie:byId('food-edit-category').value};
+    const label = portionChoice !== null && editorPortion && sameFoodName()
+        ? name + ' (' + portionLabelText(editorPortion,portionChoice) + ')' : name;
+    const result = {aliment:label.length <= 150 ? label : name, categorie:byId('food-edit-category').value};
     for (const [key, field] of Object.entries(foodFields)) {
         const value = field.valueAsNumber;
         result[key] = Number.isFinite(value) && value >= 0 && value <= amounts[key][2] ? value : null;
@@ -3020,7 +3161,7 @@ byId('food-edit-form').addEventListener('submit', event => {
             const portion = result.grammes === null ? 'une portion individuelle habituelle' : result.grammes + ' g';
             try {
                 host.analyzeMeal(request, 'Aliment unique : ' + JSON.stringify(enrichedFoodText(result.aliment)) +
-                    '\nPortion consommée : ' + portion + '. Retourne le nom usuel corrigé de cet aliment, sans la quantité.', '');
+                    '\nPortion consommée : ' + portion + '. ' + PORTION_PROMPT, '');
             } catch (_) { finishFoodEditEstimate({request, status:'error'}); }
             return;
         } else if (analysisSupported && typeof host.hasApiKey === 'function' && result.grammes !== 0) {
@@ -3080,7 +3221,7 @@ function showPhotoJournal() {
     savedPhotoRows = rows;
     // Recover already validated estimates with a known spelling error, without rewriting the journal.
     rememberCatalogueRows(rows.flatMap(row => (row.nutrition?.aliments || []).filter(item =>
-        canonicalFoodName(item.aliment) === 'Boutefas')));
+        foodIdentity(item.aliment) === 'Boutefas')));
     const list = byId('photo-log');
     list.replaceChildren();
     byId('photo-log-section').hidden = !rows.length;
@@ -3130,7 +3271,7 @@ function splitFoodInput(text) {
 }
 function rememberCatalogueRows(rows) {
     const seen = new Set();
-    const novel = rows.map(row => ({...row, aliment:canonicalFoodName(row.aliment)})).filter(row => {
+    const novel = rows.map(row => ({...row, aliment:foodIdentity(row.aliment)})).filter(row => {
         const key = searchKey(row.aliment);
         if (!key || seen.has(key) || exactCatalogueFood(row.aliment) || !Number.isFinite(row.grammes)
             || row.grammes <= 0 || !nutrientKeys.some(k => Number.isFinite(row[k]))) return false;
@@ -3250,7 +3391,9 @@ function analyzeDraftNow() {
         + 'Sans poids indiqué ni repère fiable, portion individuelle habituelle, poids approximatif. '
         + 'Les quantités explicitement indiquées prévalent.';
     const mealText = enrichedFoodText(note);
-    const text = draftPic ? portionContext + (mealText ? '\nDescription et quantités : ' + mealText : '') : mealText;
+    const portions = nutritionSupported ? '\n' + PORTION_PROMPT : '';
+    const text = draftPic ? portionContext + (mealText ? '\nDescription et quantités : ' + mealText : '') + portions
+        : mealText + portions;
     host.analyzeMeal(pendingAnalysis, text, draftPic);
 }
 function useRememberedFood(text) {
@@ -3298,7 +3441,7 @@ function useIndividualFonduePortion(foods, photoOnly) {
     const reference = shortFoods.get(1475);
     const serving = reference?.portion;
     if (!Number.isFinite(serving) || serving <= 0) return false;
-    const rows = foods.filter(row => /^fondue (?:au fromage|moitie moitie)(?: preparee?)?$/.test(searchKey(row.aliment)));
+    const rows = foods.filter(row => /^fondue (?:au fromage|moitie moitie)(?: preparee?)?$/.test(searchKey(foodIdentity(row.aliment))));
     if (rows.length !== 1) return false;
     const row = rows[0];
     if (!Number.isFinite(row.grammes) || row.grammes <= Math.max(serving, ...reference.presets.filter(Number.isFinite))) return false;
@@ -3308,6 +3451,7 @@ function useIndividualFonduePortion(foods, photoOnly) {
             / (key === 'kcal' ? 1 : 100);
     }
     row.grammes = serving;
+    if (parsePortionName(row.aliment)) row.aliment = foodIdentity(row.aliment) + ' (1 portion)';
     return true;
 }
 window.addEventListener('nutrition-analysis', ({detail}) => {

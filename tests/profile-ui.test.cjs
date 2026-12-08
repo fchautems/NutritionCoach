@@ -1228,7 +1228,9 @@ test('analyse le texte libre une fois, classe les lignes et enregistre les corre
     assert.equal(sent.length, 0);
     assert.ok(timer);
     timer();
-    assert.deepEqual(sent, [[1, 'Poulet et riz', '']]);
+    assert.equal(sent.length,1);
+    assert.match(sent[0][1],/^Poulet et riz\nPour chaque aliment/);
+    assert.equal(sent[0][2],'');
     answer(1, {note:'Portions indicatives', aliments: [
         {aliment:'Poulet', categorie:'proteines', grammes:125, kcal:200, proteines:33, glucides:0, lipides:6, fibres:0},
         {aliment:'Riz', categorie:'feculents', grammes:100, kcal:130, proteines:3, glucides:28, lipides:.4, fibres:null}
@@ -1766,4 +1768,83 @@ test('un repas ancien estimé corrige le libellé et nourrit le catalogue sans r
     app.fill('draft-note','Boutefa 60 g');
     app.click('draft-analyze');
     assert.match(app.text('draft-analysis-result'),/156 kcal/);
+});
+
+test('la photo demande des unités naturelles ; 2 tranches deviennent 1 sans nouvel appel ni fausse macro', t=>{
+    const {app,calls,result,pick,saved} = foodApiApp(t);
+    app.fill('draft-note','Tartine au beurre');
+    app.click('draft-analyze');
+    assert.match(calls[0][1],/Pain \(2 tranches\)/);
+    assert.match(calls[0][1],/Grammes et nutriments doivent décrire la même portion/);
+    result(calls[0][0],'ok', [{aliment:'Pain (2 tranches)',categorie:'feculents',grammes:80,kcal:200,
+        proteines:8,fibres:null}, {aliment:'Beurre',categorie:'sauces',grammes:20,kcal:148}]);
+    assert.match(app.text('draft-analysis-result'),/2 tranches/);
+    pick('Pain (2 tranches)');
+    assert.deepEqual([...app.field('food-portion-choices').children].map(b=>b.textContent),['1 tranche','2 tranches','3 tranches']);
+    assert.notEqual(app.field('food-value-grammes').closest('details'),null);
+    app.field('food-portion-choices').firstElementChild.click();
+    assert.equal(app.field('food-value-grammes').value,'40');
+    assert.equal(app.field('food-value-kcal').value,'100');
+    assert.equal(app.field('food-value-proteines').value,'4');
+    assert.equal(app.field('food-value-fibres').value,'');
+    app.submit('food-edit-form');
+    app.submit('draft-form');
+    const rows=JSON.parse(saved[0].at(-1)).aliments;
+    assert.deepEqual(rows.map(r=>[r.aliment,r.kcal]),[['Pain (1 tranche)',100],['Beurre',148]]);
+    assert.equal(calls.length,1);
+});
+
+test('le quart et le huitième de la même quiche se recalculent uniquement après confirmation', t=>{
+    const rows=[
+        {id:'small',time:'19:58',note:'',photo:'',nutrition:{aliments:[
+            {aliment:'Quiche aux épinards (1/8 de quiche)',grammes:125,kcal:260,proteines:10,categorie:'plats'}
+        ]}},
+        {id:'big',time:'19:37',note:'',photo:'',nutrition:{aliments:[
+            {aliment:'Quiche aux épinards (1/4 de quiche)',grammes:140,kcal:290,proteines:12,categorie:'plats'}
+        ]}}
+    ];
+    const saves=[], learned=[];
+    const app=openApp(t,{capture:{
+        captureMealPhoto(){},pickMealPhoto(){},savePhotoMeal:()=>false,deletePhotoMeal:()=>false,
+        photoMealsForDay:()=>JSON.stringify(rows),saveAnalyzedMeal:(...a)=>{saves.push(a);return true;},
+        supportsMealAnalysis:()=>true,hasApiKey:()=>true,
+        analyzeMeal:()=>assert.fail('pas de requête pour un changement de portion'),
+        personalFoods:()=>JSON.stringify(Object.fromEntries(learned.map(r=>['quiche aux epinards',{
+            name:r.aliment,portion:r.grammes,category:r.categorie,per100g:{kcal:r.kcal*100/r.grammes}}]))),
+        rememberFoods(json){learned.push(...JSON.parse(json).aliments);return true;}
+    }});
+    app.field('photo-log').querySelector('[aria-label="Modifier Quiche aux épinards (1/8 de quiche)"]').click();
+    app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards (1/8 de quiche)"]').click();
+    assert.deepEqual([...app.field('food-portion-choices').children].map(x=>x.textContent),['⅛','¼','½']);
+    assert.equal(app.field('food-value-kcal').value,'260');
+    assert.match(app.text('food-portion-reference'),/19:37/);
+    app.click('food-portion-reference');
+    assert.equal(app.field('food-value-kcal').value,'145');
+    assert.equal(app.field('food-value-proteines').value,'6');
+    assert.equal(app.field('food-value-grammes').value,'70');
+    app.field('food-portion-choices').children[1].click();
+    assert.equal(app.field('food-value-kcal').value,'290');
+    app.field('food-portion-choices').children[0].click();
+    app.submit('food-edit-form');
+    app.submit('draft-form');
+    assert.equal(saves[0][0],'small');
+    const r=JSON.parse(saves[0].at(-1)).aliments[0];
+    assert.equal(r.aliment,'Quiche aux épinards (⅛ de quiche)');
+    assert.equal(r.kcal,145);
+    assert.equal(learned[0].aliment,'Quiche aux épinards');
+    assert.equal(rows[0].nutrition.aliments[0].kcal,260);
+});
+
+test('une correction manuelle du poids retire la fraction estimée plutôt que donner un faux repère', t=>{
+    const {app,calls,result,pick,saved}=foodApiApp(t);
+    app.fill('draft-note','Soupe');
+    app.click('draft-analyze');
+    result(calls[0][0],'ok',[{aliment:'Soupe (1 bol)',categorie:'plats',grammes:240,kcal:120}]);
+    pick('Soupe (1 bol)');
+    app.fill('food-value-grammes','300');
+    app.submit('food-edit-form'); app.submit('draft-form');
+    const r=JSON.parse(saved[0].at(-1)).aliments[0];
+    assert.equal(r.aliment,'Soupe');
+    assert.equal(r.kcal,150);
+    assert.equal(calls.length,1);
 });
