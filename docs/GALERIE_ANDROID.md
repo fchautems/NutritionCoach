@@ -35,3 +35,24 @@ Cette variante ne doit pas servir à distribuer une clé OpenAI ni comme
 architecture de production : utiliser le service côté serveur pour cela.
 L'appel réel utilise les crédits API du projet. Aucun appel réel n'est lancé
 par les tests automatisés.
+
+## Variante « NutritionCoach Repas Test »
+
+Cette APK de test est distincte des essais précédents et de l'application
+habituelle. Après activation locale d'une clé de projet, une nouvelle photo
+ou une description libre stable pendant trois secondes entraîne une seule
+analyse automatique par brouillon. Le bouton Analyser permet de relancer.
+Aucun appel n'est refait pour corriger une portion ou compléter une valeur.
+
+Le résultat regroupe les aliments par catégorie. Il affiche des estimations
+d'énergie, de protéines, de glucides, de lipides et de fibres, ainsi que sucres,
+saturés et sel. Un blanc reste inconnu ; les agrégats partiels sont signalés.
+Les données proviennent du modèle, pas d'une correspondance vérifiée avec
+une fiche officielle. L'utilisateur peut éditer, ajouter ou supprimer une
+ligne. Après enregistrement, seules les calories connues sont ajoutées au
+total quotidien et les macros affichées ne couvrent que les repas détaillés.
+
+La sauvegarde portable via le sélecteur Android ne contient que le profil et
+l'objectif, pas de clé, de repas, de photos ni d'historique des pesées. Choix
+entre fichier local et fournisseur installé, par exemple Google Drive. Aucune
+connexion Google dans l'app et aucune synchronisation automatique.

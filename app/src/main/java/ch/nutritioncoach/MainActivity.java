@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
     private static final int PICK_MEAL_PHOTO = 43;
     private static final int STEPS_PERMISSION = 44;
     private static final int CAPTURE_MEAL_PHOTO = 45;
+    private static final int PROFILE_IMPORT = 46;
+    private static final int PROFILE_EXPORT = 47;
     private static final String REJECTED_VERSION = "rejected_interface_v1";
 
     private WebView web;
@@ -61,6 +63,7 @@ public final class MainActivity extends Activity {
     private JournalStore journal;
     private ApiKeyStore apiKey;
     private PhotoMealStore photoMeals;
+    private ProfileBackup profileBackup;
     private AlertDialog apiKeyDialog;
     private UiChannel.Package loading;
     private boolean loadingStaged;
@@ -91,6 +94,7 @@ public final class MainActivity extends Activity {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         prefs = getSharedPreferences("nutrition_coach", MODE_PRIVATE);
         journal = new JournalStore(prefs);
+        profileBackup = new ProfileBackup(prefs);
         photoMeals = new PhotoMealStore(getSharedPreferences("nutrition_photo_meals", MODE_PRIVATE));
         apiKey = new ApiKeyStore(getSharedPreferences("nutrition_credentials", MODE_PRIVATE));
         channel = new UiChannel(getFilesDir());
@@ -318,7 +322,7 @@ public final class MainActivity extends Activity {
     }
 
     private boolean personalAnalysisBuild() {
-        return "ch.nutritioncoach.isolated.api".equals(getPackageName());
+        return "ch.nutritioncoach.isolated.journal".equals(getPackageName());
     }
 
     private void publishAnalysis(int opening, int request, String outcome, JSONObject result) {
@@ -414,10 +418,83 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void chooseProfileBackup(boolean restore) {
+        if (!ready || isDestroyed()) return;
+        if (!restore && !profileBackup.hasProfile()) {
+            backupNotice("Crée d’abord ton profil.");
+            return;
+        }
+        try {
+            Intent picker = restore ? ProfileBackup.openDocument() : ProfileBackup.createDocument();
+            startActivityForResult(picker, restore ? PROFILE_IMPORT : PROFILE_EXPORT);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            backupNotice("Le sélecteur de fichiers n’est pas disponible.");
+        }
+    }
+
+    private void backupNotice(String notice) {
+        if (!isDestroyed()) Toast.makeText(this, notice, Toast.LENGTH_LONG).show();
+    }
+
+    private void handleProfileBackup(int code, int result, Intent data) {
+        if (isDestroyed() || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        worker.execute(() -> {
+            try {
+                if (code == PROFILE_EXPORT) {
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (out == null) throw new IOException();
+                        profileBackup.exportTo(out, LocalDate.now());
+                    }
+                    ui.post(() -> backupNotice("Profil et objectif sauvegardés."));
+                } else {
+                    ProfileBackup.Snapshot snapshot;
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        if (in == null) throw new IOException();
+                        snapshot = profileBackup.read(in, LocalDate.now());
+                    }
+                    ui.post(() -> {
+                        if (isDestroyed()) return;
+                        if (profileBackup.hasProfile()) new AlertDialog.Builder(this)
+                                .setTitle("Restaurer ce profil ?")
+                                .setMessage("Le profil et l’objectif actuels seront remplacés. Tes repas, tes pesées et ta clé restent intacts.")
+                                .setNegativeButton("Annuler", null)
+                                .setPositiveButton("Restaurer", (dialog, button) -> restoreProfileBackup(snapshot))
+                                .show();
+                        else restoreProfileBackup(snapshot);
+                    });
+                }
+            } catch (IOException | JSONException | RuntimeException e) {
+                ui.post(() -> backupNotice(code == PROFILE_IMPORT
+                        ? "Ce profil n’a pas pu être lu. Aucun changement effectué."
+                        : "La sauvegarde n’a pas pu être écrite."));
+            }
+        });
+    }
+
+    private void restoreProfileBackup(ProfileBackup.Snapshot snapshot) {
+        worker.execute(() -> {
+            boolean restored;
+            try { restored = profileBackup.restore(snapshot); }
+            catch (JSONException | RuntimeException e) { restored = false; }
+            final boolean success = restored;
+            ui.post(() -> {
+                if (isDestroyed()) return;
+                if (success) web.evaluateJavascript("window.dispatchEvent(new Event('nutrition-profile-restored'))", null);
+                backupNotice(success ? "Profil et objectif restaurés." : "Restauration impossible.");
+            });
+        });
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == PROFILE_IMPORT || code == PROFILE_EXPORT) {
+            handleProfileBackup(code, result, data);
+            return;
+        }
         if ((code != PICK_MEAL_PHOTO && code != CAPTURE_MEAL_PHOTO) || !pickingPhoto || isDestroyed()) return;
         pickingPhoto = false;
         int opening = photoOpening, request = photoRequest;
@@ -585,6 +662,10 @@ public final class MainActivity extends Activity {
             return journal.saveGoal(kcal);
         }
 
+        @JavascriptInterface public void profileBackup(boolean restore) {
+            ui.post(() -> chooseProfileBackup(restore));
+        }
+
         @JavascriptInterface public boolean hasApiKey() {
             return apiKey.configured();
         }
@@ -611,6 +692,16 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public boolean savePhotoMeal(String id, String day, String time, String note, String photo) {
             try { return photoMeals.save(id, day, time, note, photo); } catch (JSONException e) { return false; }
+        }
+
+        @JavascriptInterface public boolean saveAnalyzedMeal(String id, String day, String time, String note,
+                                                              String photo, String json) {
+            if (!personalAnalysisBuild() || json == null || json.length() > 24000) return false;
+            try {
+                JSONObject nutrition = MealNutrition.normalize(new JSONObject(json));
+                return nutrition.getJSONArray("aliments").length() > 0
+                        && photoMeals.save(id, day, time, note, photo, nutrition);
+            } catch (JSONException e) { return false; }
         }
 
         @JavascriptInterface public boolean deletePhotoMeal(String id) {

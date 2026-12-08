@@ -37,6 +37,8 @@ public class MealAnalysisTest {
         assertEquals("Poulet", food.getString("aliment"));
         assertTrue(food.isNull("grammes"));
         assertEquals(250d, food.getDouble("kcal"), 0);
+        assertEquals(34d, food.getDouble("proteines"), 0);
+        assertTrue(food.isNull("lipides"));
     }
 
     @Test(expected = JSONException.class)
@@ -55,8 +57,10 @@ public class MealAnalysisTest {
     }
 
     private JSONObject response(String status, String kind, Object grams) throws JSONException {
-        JSONObject output = new JSONObject().put("note", "Estimation").put("aliments",
-                new JSONArray().put(new JSONObject().put("aliment", "Poulet").put("grammes", grams).put("kcal", 250)));
+        JSONObject food = new JSONObject().put("aliment", "Poulet").put("categorie", "proteines");
+        for (String key : MealNutrition.AMOUNTS) food.put(key, JSONObject.NULL);
+        food.put("grammes", grams).put("kcal", 250).put("proteines", 34).put("fibres", 0);
+        JSONObject output = new JSONObject().put("note", "Estimation").put("aliments", new JSONArray().put(food));
         return new JSONObject().put("status", status).put("output", new JSONArray()
                 .put(new JSONObject().put("type", "reasoning"))
                 .put(new JSONObject().put("type", "message").put("content", new JSONArray().put(

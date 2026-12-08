@@ -24,6 +24,7 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
     const dom = new JSDOM(documentHtml, {
         url: 'https://appassets.androidplatform.net/',
         runScripts: 'dangerously',
+        pretendToBeVisual: true,
         virtualConsole,
         beforeParse(window) {
             const [year, month, date] = day.split('-').map(Number);
@@ -1184,9 +1185,115 @@ test('personal API sends only the current draft on demand and shows a preview wi
     note.value = 'Riz';
     note.dispatchEvent(new win.Event('input'));
     win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail: {request: 2, status: 'quota'}}));
-    assert.equal(field('draft-analysis-result').hidden, true);
-    assert.equal(field('draft-analysis-status').hidden, true);
+    assert.match(field('draft-analysis-result').textContent, /Poulet curry/);
+    assert.match(field('draft-analysis-status').textContent, /Texte modifié/);
     add.click();
     win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail: {request: 3, status: 'quota'}}));
     assert.match(field('draft-analysis-status').textContent, /Limite OpenAI/);
+});
+
+test('analyse le texte libre une fois, classe les lignes et enregistre les corrections sans nouvel appel', t => {
+    const sent = [], rows = [];
+    const capture = {
+        captureMealPhoto() {}, pickMealPhoto() {},
+        photoMealsForDay: day => JSON.stringify(rows.filter(row => row.date === day)),
+        savePhotoMeal: () => false,
+        deletePhotoMeal: id => {
+            const i = rows.findIndex(row => row.id === id);
+            if (i < 0) return false;
+            rows.splice(i, 1); return true;
+        },
+        saveAnalyzedMeal: (id, date, time, note, photo, json) => {
+            const row = {id: id || 'one', date, time, note, photo, nutrition: JSON.parse(json)};
+            if (id) rows[rows.findIndex(previous => previous.id === id)] = row;
+            else rows.push(row);
+            return true;
+        },
+        supportsMealAnalysis: () => true, hasApiKey: () => true, analyzeMeal: (...args) => sent.push(args)
+    };
+    const app = openApp(t, {capture});
+    const win = app.document.defaultView;
+    let timer;
+    const regularSetTimeout = win.setTimeout.bind(win);
+    const regularClearTimeout = win.clearTimeout.bind(win);
+    win.setTimeout = (cb, delay, ...args) => {
+        if (delay === 3000) { timer = cb; return 12345; }
+        return regularSetTimeout(cb, delay, ...args);
+    };
+    win.clearTimeout = id => { if (id === 12345) timer = null; else regularClearTimeout(id); };
+    const answer = (request, result) => win.dispatchEvent(new win.CustomEvent('nutrition-analysis',
+        {detail: {request, status:'ok', result}}));
+    app.fill('draft-note', 'Poulet');
+    app.fill('draft-note', 'Poulet et riz');
+    assert.equal(sent.length, 0);
+    assert.ok(timer);
+    timer();
+    assert.deepEqual(sent, [[1, 'Poulet et riz', '']]);
+    answer(1, {note:'Portions indicatives', aliments: [
+        {aliment:'Poulet', categorie:'proteines', grammes:125, kcal:200, proteines:33, glucides:0, lipides:6, fibres:0},
+        {aliment:'Riz', categorie:'feculents', grammes:100, kcal:130, proteines:3, glucides:28, lipides:.4, fibres:null}
+    ]});
+    assert.match(app.text('draft-analysis-result'), /Féculents et céréales/);
+    assert.match(app.text('draft-analysis-result'), /Fibres : ≥ 0 g/);
+    const button = name => app.document.querySelector('[aria-label="' + name + '"]');
+    button('Modifier Riz').click();
+    app.fill('food-value-grammes', '50');
+    assert.equal(app.field('food-value-kcal').value, '65');
+    assert.equal(app.field('food-value-glucides').value, '14');
+    assert.equal(app.field('food-value-fibres').value, '');
+    app.submit('food-edit-form');
+    assert.equal(sent.length, 1);
+    assert.match(app.text('total'), /247 kcal/);
+    app.submit('draft-form');
+    assert.match(app.text('total'), /512 kcal/);
+    assert.match(app.text('daily-macros'), /Glucides : ≈ 14 g/);
+    button('Modifier Poulet et riz').click();
+    button('Modifier Riz').click();
+    app.fill('food-edit-name', 'Pâtes');
+    assert.equal(app.field('food-value-kcal').value, '');
+    app.fill('food-value-kcal', '75');
+    app.submit('food-edit-form');
+    app.submit('draft-form');
+    assert.equal(rows.length, 1, 'an edit replaces the original meal');
+    assert.match(app.text('total'), /522 kcal/);
+    button('Modifier Poulet et riz').click();
+    app.click('draft-delete');
+    assert.match(app.text('total'), /247 kcal/);
+    assert.equal(sent.length, 1);
+});
+
+test('une photo lance automatiquement une analyse et le bouton reste disponible pour relancer', t => {
+    const sent = [];
+    let picker;
+    const app = openApp(t, {capture: {
+        captureMealPhoto: n => { picker = n; }, pickMealPhoto() {},
+        photoMealsForDay: () => '[]', savePhotoMeal: () => true, saveAnalyzedMeal: () => true,
+        deletePhotoMeal: () => true, supportsMealAnalysis: () => true, hasApiKey: () => true,
+        analyzeMeal: (...args) => sent.push(args)
+    }});
+    let timer;
+    const win = app.document.defaultView;
+    const previous = win.setTimeout.bind(win), clear = win.clearTimeout.bind(win);
+    win.setTimeout = (fn, delay, ...args) => delay === 3000 ? (timer = fn, 12345) : previous(fn, delay, ...args);
+    win.clearTimeout = id => { if (id === 12345) timer = null; else clear(id); };
+    app.click('draft-camera');
+    app.photo({request:picker, status:'ready', photo:'data:image/jpeg;base64,YWJj'});
+    assert.ok(timer);
+    timer();
+    assert.deepEqual(sent, [[1, '', 'data:image/jpeg;base64,YWJj']]);
+    win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail:{request:1,status:'quota'}}));
+    assert.equal(timer, null);
+    app.click('draft-analyze');
+    assert.equal(sent.length, 2);
+});
+
+test('la sauvegarde du profil et la restauration ouvrent seulement le sélecteur demandé', t => {
+    const requested = [];
+    const app = openApp(t, {capture: {profileBackup: restore => requested.push(restore)}});
+    app.click('settings-button');
+    assert.equal(app.visible('export-profile'), true);
+    assert.equal(app.visible('restore-profile'), true);
+    app.click('export-profile');
+    app.click('restore-profile');
+    assert.deepEqual(requested, [false, true]);
 });

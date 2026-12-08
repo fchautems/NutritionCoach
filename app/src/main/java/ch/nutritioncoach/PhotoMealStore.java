@@ -31,15 +31,21 @@ final class PhotoMealStore {
 
     synchronized boolean save(String id, String date, String time, String rawNote, String photo)
             throws JSONException {
+        return save(id, date, time, rawNote, photo, null);
+    }
+
+    synchronized boolean save(String id, String date, String time, String rawNote, String photo, JSONObject nutrition)
+            throws JSONException {
         if (id == null || date == null || time == null || rawNote == null || photo == null) return false;
         String note = rawNote.trim();
         if (date.length() != 10 || !time.matches("(?:[01][0-9]|2[0-3]):[0-5][0-9]")
-                || note.length() > 300 || (note.isEmpty() && photo.isEmpty())) return false;
+                || note.length() > 300 || (note.isEmpty() && photo.isEmpty() && nutrition == null)) return false;
         try { LocalDate.parse(date); } catch (DateTimeParseException ex) { return false; }
         if (!photo.isEmpty() && (!photo.startsWith(JPEG) || photo.length() > 400_000)) return false;
         JSONObject row = new JSONObject()
                 .put("id", id.isEmpty() ? UUID.randomUUID().toString() : id)
                 .put("date", date).put("time", time).put("note", note).put("photo", photo);
+        if (nutrition != null) row.put("nutrition", nutrition);
         JSONArray rows = entries();
         if (id.isEmpty()) rows.put(row);
         else {
