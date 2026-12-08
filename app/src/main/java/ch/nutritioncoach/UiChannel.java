@@ -20,17 +20,22 @@ import javax.net.ssl.HttpsURLConnection;
 
 /** Downloads a complete offline document from the dedicated NutritionCoach release branch. */
 final class UiChannel {
-    static final int BUNDLED_VERSION = 9;
+    static final int BUNDLED_VERSION = 25;
     private static final int MAX_HTML_BYTES = 512 * 1024;
     private static final String CHANNEL =
             "https://raw.githubusercontent.com/fchautems/NutritionCoach/ui-channel/";
+    private static final String SIGNED_CHANNEL =
+            "https://raw.githubusercontent.com/fchautems/NutritionCoach/ui-stable/";
     private static final Object CACHE_LOCK = new Object();
     private final AtomicFile active;
     private final AtomicFile staged;
+    private final boolean signed;
 
-    UiChannel(File appFiles) {
-        active = new AtomicFile(new File(appFiles, "ui-active.json"));
-        staged = new AtomicFile(new File(appFiles, "ui-staged.json"));
+    UiChannel(File appFiles, boolean signed) {
+        this.signed = signed;
+        String prefix = signed ? "ui-stable-" : "ui-";
+        active = new AtomicFile(new File(appFiles, prefix + "active.json"));
+        staged = new AtomicFile(new File(appFiles, prefix + "staged.json"));
     }
 
     Package active() {
@@ -56,15 +61,19 @@ final class UiChannel {
     boolean check(int currentVersion) throws IOException, JSONException {
         JSONObject manifest = new JSONObject(new String(download("channel.json", 4096),
                 StandardCharsets.UTF_8));
-        if (manifest.getInt("protocol") != 1) throw new IOException("Incompatible interface");
+        if (manifest.getInt("protocol") != (signed ? UiSignature.PROTOCOL : 1))
+            throw new IOException("Incompatible interface");
         int version = manifest.getInt("version");
+        String checksum = manifest.getString("sha256");
+        String signature = manifest.optString("signature", "");
+        if (signed && !UiSignature.verify(UiSignature.RELEASE_KEY, version, checksum, signature))
+            throw new IOException("Invalid release signature");
         if (version <= currentVersion) return false;
 
         Package pending = staged();
         if (pending != null && pending.version >= version) return true;
 
         byte[] bytes = download("ui-" + version + ".html", MAX_HTML_BYTES);
-        String checksum = manifest.getString("sha256");
         if (!matches(bytes, checksum)) throw new IOException("Invalid interface checksum");
         String html = new String(bytes, StandardCharsets.UTF_8);
         if (!html.startsWith("<!doctype html>") || !html.contains("<!-- nutrition-boot -->")) {
@@ -75,7 +84,7 @@ final class UiChannel {
             if (installed != null && installed.version >= version) return false;
             Package cached = load(staged);
             if (cached == null || cached.version < version) {
-                save(staged, new Package(version, checksum, html));
+                save(staged, new Package(version, checksum, html, signature));
             }
         }
         return true;
@@ -92,8 +101,8 @@ final class UiChannel {
         }
     }
 
-    private static byte[] download(String file, int limit) throws IOException {
-        HttpsURLConnection connection = (HttpsURLConnection) new URL(CHANNEL + file).openConnection();
+    private byte[] download(String file, int limit) throws IOException {
+        HttpsURLConnection connection = (HttpsURLConnection) new URL((signed ? SIGNED_CHANNEL : CHANNEL) + file).openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(5000);
@@ -119,17 +128,19 @@ final class UiChannel {
         return output.toByteArray();
     }
 
-    private static Package load(AtomicFile file) {
+    private Package load(AtomicFile file) {
         try (InputStream stream = file.openRead()) {
             JSONObject json = new JSONObject(new String(readLimited(stream, MAX_HTML_BYTES * 2),
                     StandardCharsets.UTF_8));
             int version = json.getInt("version");
             String checksum = json.getString("sha256");
             String html = json.getString("html");
+            String signature = json.optString("signature", "");
+            if (signed && !UiSignature.verify(UiSignature.RELEASE_KEY, version, checksum, signature)) return null;
             if (version <= BUNDLED_VERSION || !matches(html.getBytes(StandardCharsets.UTF_8), checksum)) {
                 return null;
             }
-            return new Package(version, checksum, html);
+            return new Package(version, checksum, html, signature);
         } catch (IOException | JSONException e) {
             return null;
         }
@@ -137,7 +148,7 @@ final class UiChannel {
 
     private static void save(AtomicFile file, Package update) throws IOException, JSONException {
         byte[] data = new JSONObject().put("version", update.version).put("sha256", update.sha256)
-                .put("html", update.html).toString().getBytes(StandardCharsets.UTF_8);
+                .put("html", update.html).put("signature", update.signature).toString().getBytes(StandardCharsets.UTF_8);
         FileOutputStream stream = file.startWrite();
         try {
             stream.write(data);
@@ -152,11 +163,13 @@ final class UiChannel {
         final int version;
         final String sha256;
         final String html;
+        final String signature;
 
-        Package(int version, String sha256, String html) {
+        Package(int version, String sha256, String html, String signature) {
             this.version = version;
             this.sha256 = sha256;
             this.html = html;
+            this.signature = signature;
         }
     }
 }

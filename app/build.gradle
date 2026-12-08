@@ -10,11 +10,20 @@ android {
         applicationId 'ch.nutritioncoach'
         minSdk 26
         targetSdk 34
-        versionCode 5
-        versionName '0.5.0'
+        versionCode 20
+        versionName '1.0.2'
     }
 
     buildTypes {
+        isolated {
+            initWith debug
+            applicationIdSuffix '.isolated.journal'
+        }
+        stable {
+            initWith release
+            applicationIdSuffix '.stable'
+            versionNameSuffix '-stable'
+        }
         preview {
             initWith debug
             applicationIdSuffix '.preview'
