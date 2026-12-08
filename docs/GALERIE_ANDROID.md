@@ -12,3 +12,6 @@ Dans Paramètres → Clé API OpenAI, la boîte Android permet d’enregistrer, 
 
 ## Connexions reprises
 Le pont Withings présent sur main reste en place. Le suivi des pas reprend la branche existante feat/pas-android (Google Fit et NOLATR via Santé Connect, Android 14+, permission demandée depuis le journal). Aucune nouvelle intégration cloud ni permission automatique. Vérifier les compteurs sur le Pixel avec une source qui transmet effectivement ses pas.
+
+## Accueil photo (interface 16)
+Le parcours de la maquette apparaît dans le journal natif : déclencheur centré, galerie en bas à droite, texte ou dictée clavier, ajout direct, crayon pour modifier et suppression. Les petites images et les descriptions sont enregistrées localement par date, séparément des calories du catalogue. Pas de valeur nutritionnelle fictive ni d’envoi de photo. Les connexions et les anciennes entrées restent disponibles. Le paquet de test NutritionCoach Photo est séparé de l’app existante et du premier APK de test.

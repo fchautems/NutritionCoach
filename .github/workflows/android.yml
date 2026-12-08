@@ -60,18 +60,18 @@ jobs:
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
           APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           "$AAPT" dump badging "$APK" > /tmp/nutritioncoach-isolated.txt
-          grep -F "package: name='ch.nutritioncoach.isolated'" /tmp/nutritioncoach-isolated.txt
-          grep -F "application-label:'NutritionCoach Test'" /tmp/nutritioncoach-isolated.txt
+          grep -F "package: name='ch.nutritioncoach.isolated.photo'" /tmp/nutritioncoach-isolated.txt
+          grep -F "application-label:'NutritionCoach Photo'" /tmp/nutritioncoach-isolated.txt
           ! grep -F 'android.permission.RECEIVE_BOOT_COMPLETED' /tmp/nutritioncoach-isolated.txt
           "$APKSIGNER" verify "$APK"
-          cp "$APK" NutritionCoach-Test.apk
+          cp "$APK" NutritionCoach-Photo.apk
 
       - name: Upload isolated APK
         if: github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: NutritionCoach-Test-APK
-          path: NutritionCoach-Test.apk
+          name: NutritionCoach-Photo-APK
+          path: NutritionCoach-Photo.apk
           if-no-files-found: error
 
       - name: Upload CI artifact

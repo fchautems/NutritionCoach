@@ -17,7 +17,7 @@ const oldState = {
 };
 
 function openApp(t, {data = structuredClone(oldState), detailed = true, day = today, withings = false,
-    readWithings, pickMealPhoto, apiKey, readSteps} = {}) {
+    readWithings, pickMealPhoto, apiKey, readSteps, capture} = {}) {
     const errors = [];
     const virtualConsole = new VirtualConsole();
     virtualConsole.on('jsdomError', error => errors.push(error));
@@ -66,6 +66,7 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
                 window.NutritionHost.hasApiKey = apiKey.has;
             }
             if (pickMealPhoto) window.NutritionHost.pickMealPhoto = pickMealPhoto;
+            if (capture) Object.assign(window.NutritionHost, capture);
             if (readSteps) {
                 window.NutritionHost.readSteps = (day, interactive) => readSteps(day, interactive, result => {
                     window.dispatchEvent(new window.CustomEvent('nutrition-steps', {detail: {day, ...result}}));
@@ -1115,4 +1116,40 @@ test('masque le résultat périmé en changeant de jour et distingue zéro des d
     replies[1].reply({status: 'done', fit: 0, nolatr: 1234});
     assert.equal(app.text('fit-steps'), '0 pas');
     assert.match(app.text('nolatr-steps'), /^1\s234 pas$/);
+});
+
+test('met la photo en tête et permet d’ajouter, modifier et supprimer', t => {
+    const rows = [];
+    let request;
+    const app = openApp(t, {capture: {
+        captureMealPhoto: id => { request = id; },
+        pickMealPhoto: id => { request = id; },
+        photoMealsForDay: day => JSON.stringify(rows.filter(row => row.date === day)),
+        savePhotoMeal: (id, date, time, note, photo) => {
+            const row = {id: id || 'photo-1', date, time, note, photo};
+            if (id) rows[rows.findIndex(r => r.id === id)] = row; else rows.push(row);
+            return true;
+        },
+        deletePhotoMeal: id => rows.splice(rows.findIndex(r => r.id === id), 1).length === 1
+    }});
+    assert.ok(app.field('capture-card').nextElementSibling.nextElementSibling.matches('.summary'));
+    assert.equal(app.visible('capture-card'), true);
+    assert.equal(app.field('draft-add').disabled, true);
+    app.click('draft-camera');
+    app.photo({request, status:'ready', photo:'data:image/jpeg;base64,abcd'});
+    assert.equal(app.visible('draft-image'), true);
+    app.submit('draft-form');
+    assert.equal(rows[0].date, today);
+    assert.equal(rows[0].note, '');
+    assert.equal(app.text('total'), '247 kcal');
+    app.field('photo-log').querySelector('button').click();
+    app.fill('draft-note', 'Poulet curry');
+    app.submit('draft-form');
+    assert.equal(rows[0].note, 'Poulet curry');
+    assert.equal(rows[0].photo, 'data:image/jpeg;base64,abcd');
+    app.field('photo-log').querySelector('button').click();
+    app.click('draft-delete');
+    assert.equal(rows.length, 0);
+    assert.equal(app.visible('photo-log-section'), false);
+    assert.equal(app.data.entries.length, 2);
 });

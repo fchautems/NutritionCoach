@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.health.connect.HealthConnectManager;
 import android.net.Uri;
@@ -13,6 +14,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
+import android.util.Base64;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.view.View;
@@ -30,6 +33,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -48,6 +52,7 @@ public final class MainActivity extends Activity {
     private static final int WITHINGS_PERMISSION = 42;
     private static final int PICK_MEAL_PHOTO = 43;
     private static final int STEPS_PERMISSION = 44;
+    private static final int CAPTURE_MEAL_PHOTO = 45;
     private static final String REJECTED_VERSION = "rejected_interface_v1";
 
     private WebView web;
@@ -55,6 +60,7 @@ public final class MainActivity extends Activity {
     private UiChannel channel;
     private JournalStore journal;
     private ApiKeyStore apiKey;
+    private PhotoMealStore photoMeals;
     private AlertDialog apiKeyDialog;
     private UiChannel.Package loading;
     private boolean loadingStaged;
@@ -84,6 +90,7 @@ public final class MainActivity extends Activity {
                 View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         prefs = getSharedPreferences("nutrition_coach", MODE_PRIVATE);
         journal = new JournalStore(prefs);
+        photoMeals = new PhotoMealStore(getSharedPreferences("nutrition_photo_meals", MODE_PRIVATE));
         apiKey = new ApiKeyStore(getSharedPreferences("nutrition_credentials", MODE_PRIVATE));
         channel = new UiChannel(getFilesDir());
         withingsSupported = Build.VERSION.SDK_INT >= 34 && WithingsReader.available(this);
@@ -328,13 +335,47 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void launchMealCamera(int request) {
+        if (isDestroyed() || !ready) return;
+        if (pickingPhoto) { sendMealPhoto(loadId, request, "busy", null); return; }
+        photoOpening = loadId;
+        photoRequest = request;
+        pickingPhoto = true;
+        try {
+            startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE), CAPTURE_MEAL_PHOTO);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            pickingPhoto = false;
+            sendMealPhoto(photoOpening, request, "unavailable", null);
+        }
+    }
+
     @Override
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
-        if (code != PICK_MEAL_PHOTO || !pickingPhoto || isDestroyed()) return;
+        if ((code != PICK_MEAL_PHOTO && code != CAPTURE_MEAL_PHOTO) || !pickingPhoto || isDestroyed()) return;
         pickingPhoto = false;
         int opening = photoOpening, request = photoRequest;
+        if (code == CAPTURE_MEAL_PHOTO) {
+            if (result != RESULT_OK || data == null) { sendMealPhoto(opening, request, "cancelled", null); return; }
+            Object payload = data.getParcelableExtra("data");
+            if (!(payload instanceof Bitmap)) { sendMealPhoto(opening, request, "error", null); return; }
+            Bitmap image = (Bitmap) payload;
+            worker.execute(() -> {
+                String photo = null;
+                try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+                    if (image.compress(Bitmap.CompressFormat.JPEG, 78, out)) {
+                        photo = "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Not a usable thumbnail from the device camera.
+                } finally { image.recycle(); }
+                String value = photo;
+                ui.post(() -> sendMealPhoto(opening, request, value == null ? "error" : "ready", value));
+            });
+            return;
+        }
         Uri uri = data == null ? null : data.getData();
         if (result != RESULT_OK || uri == null) {
             sendMealPhoto(opening, request, "cancelled", null);
@@ -486,6 +527,22 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void openApiKeySettings() {
             ui.post(MainActivity.this::openApiKeySettings);
+        }
+
+        @JavascriptInterface public void captureMealPhoto(int request) {
+            ui.post(() -> launchMealCamera(request));
+        }
+
+        @JavascriptInterface public String photoMealsForDay(String day) {
+            try { return photoMeals.day(day); } catch (JSONException e) { return "[]"; }
+        }
+
+        @JavascriptInterface public boolean savePhotoMeal(String id, String day, String time, String note, String photo) {
+            try { return photoMeals.save(id, day, time, note, photo); } catch (JSONException e) { return false; }
+        }
+
+        @JavascriptInterface public boolean deletePhotoMeal(String id) {
+            try { return photoMeals.remove(id); } catch (JSONException e) { return false; }
         }
 
         @JavascriptInterface public void pickMealPhoto(int request) {
