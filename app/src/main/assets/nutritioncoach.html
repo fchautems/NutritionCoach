@@ -647,7 +647,8 @@ button.shutter svg { width:2rem; height:2rem; }
         <ul id="food-edit-suggestions" role="listbox" aria-label="Suggestions du catalogue" hidden></ul>
         <div id="food-edit-weight"></div>
         <p id="food-edit-feedback" class="hint" role="status" hidden></p>
-        <button type="submit" class="primary">Valider</button>
+        <button id="food-edit-confirm" type="submit" class="primary">Valider</button>
+        <button id="food-edit-free" type="button" hidden>Garder sans estimation</button>
         <details id="food-edit-details">
             <summary>Détails nutritionnels</summary>
             <label for="food-edit-category">Catégorie</label>
@@ -2686,10 +2687,45 @@ const foodTokens = value => searchKey(value).split(' ').filter(word =>
 const foodEditIndex = osavFoodCatalogue.map(([id,name,aliases,category,...values]) => {
     const preferred = shortFoods.get(id);
     const label = preferred?.label || name;
-    return {label, key:searchKey(label), groups:[label,name,...aliases.split(/[;|]/)].map(foodTokens),
+    const names = [label,name,...aliases.split(/[;|]/)];
+    return {label, key:searchKey(label), exact:names.map(searchKey), groups:names.map(foodTokens),
         category, values, preferred, id};
 });
 let selectedCatalogueFood = null;
+let pendingFoodEdit = null;
+function setFoodEditBusy(busy) {
+    byId('food-edit-confirm').disabled = busy;
+    refreshFoodEditConfirm(busy);
+    byId('food-edit-delete').disabled = busy;
+    foodEditName.readOnly = busy;
+    byId('food-edit-category').disabled = busy;
+    Object.values(foodFields).forEach(field => { field.readOnly = busy; });
+}
+function stopFoodEdit() {
+    if (pendingFoodEdit) clearTimeout(pendingFoodEdit.timer);
+    pendingFoodEdit = null;
+    setFoodEditBusy(false);
+}
+function exactCatalogueFood(name) {
+    const key = searchKey(name);
+    if (!key) return null;
+    const canonical = foodEditIndex.filter(item => item.key === key);
+    if (canonical.length) return canonical.length === 1 ? canonical[0] : null;
+    const alternatives = foodEditIndex.filter(item => item.exact.includes(key));
+    return alternatives.length === 1 ? alternatives[0] : null;
+}
+function useCatalogueFood(food) {
+    selectedCatalogueFood = food;
+    foodEditName.value = food.label;
+    editorTouched = new Set();
+    byId('food-edit-category').value = food.category;
+    if (foodFields.grammes.value === '' && food.preferred) foodFields.grammes.value = food.preferred.portion;
+    refreshFoodAmounts();
+    message('food-edit-feedback', 'Valeurs du catalogue suisse pour le poids indiqué.');
+    byId('food-edit-free').hidden = true;
+    refreshFoodEditConfirm(false);
+    dismissFoodSuggestions();
+}
 let suggestedFood = -1;
 function dismissFoodSuggestions() {
     suggestedFood = -1;
@@ -2732,16 +2768,7 @@ function showFoodSuggestions() {
         option.setAttribute('aria-selected', 'false');
         option.textContent = food.label;
         option.addEventListener('pointerdown', event => event.preventDefault());
-        option.addEventListener('click', () => {
-            selectedCatalogueFood = food;
-            foodEditName.value = food.label;
-            editorTouched = new Set();
-            byId('food-edit-category').value = food.category;
-            if (foodFields.grammes.value === '' && food.preferred) foodFields.grammes.value = food.preferred.portion;
-            refreshFoodAmounts();
-            message('food-edit-feedback', 'Valeurs du catalogue suisse pour le poids indiqué.');
-            dismissFoodSuggestions();
-        });
+        option.addEventListener('click', () => { if (!pendingFoodEdit) useCatalogueFood(food); });
         foodEditSuggestions.append(option);
     });
     foodEditSuggestions.hidden = false;
@@ -2765,11 +2792,19 @@ foodEditName.addEventListener('keydown', event => {
 });
 foodEditName.addEventListener('focus', showFoodSuggestions);
 foodEditName.addEventListener('blur', dismissFoodSuggestions);
-byId('food-edit').addEventListener('close', dismissFoodSuggestions);
+byId('food-edit').addEventListener('close', () => {
+    if (!byId('food-edit').open) stopFoodEdit();
+    dismissFoodSuggestions();
+});
 for (const [key, field] of Object.entries(foodFields)) {
-    if (key !== 'grammes') field.addEventListener('input', () => editorTouched.add(key));
+    if (key !== 'grammes') field.addEventListener('input', () => {
+        editorTouched.add(key);
+        refreshFoodEditConfirm(false);
+    });
 }
 function openFoodEdit(i) {
+    stopFoodEdit();
+    byId('food-edit-free').hidden = true;
     stopAnalysisTimer();
     // Don't let a late estimate overwrite a manual correction.
     pendingAnalysis = null;
@@ -2787,6 +2822,7 @@ function openFoodEdit(i) {
     byId('food-edit-details').open = false;
     byId('food-edit-extras').open = false;
     message('food-edit-feedback', '');
+    refreshFoodEditConfirm(false);
     byId('food-edit').showModal();
 }
 function sameFoodName() {
@@ -2810,7 +2846,10 @@ function refreshFoodAmounts() {
         foodFields[key].value = Number.isFinite(value) ? Math.round(value * 1000) / 1000 : '';
     }
 }
-foodFields.grammes.addEventListener('input', refreshFoodAmounts);
+foodFields.grammes.addEventListener('input', () => {
+    refreshFoodAmounts();
+    refreshFoodEditConfirm(false);
+});
 function updateFoodName() {
     const catalogWasSelected = selectedCatalogueFood !== null;
     selectedCatalogueFood = null;
@@ -2819,35 +2858,117 @@ function updateFoodName() {
         byId('food-edit-category').value = editorOriginal?.categorie || 'autres';
     }
     refreshFoodAmounts();
-    message('food-edit-feedback', editorOriginal && !sameFoodName()
-        ? 'Choisis une suggestion pour recalculer les valeurs, ou garde ton texte libre.' : '');
+    refreshFoodEditConfirm(false);
+    byId('food-edit-free').hidden = true;
+    message('food-edit-feedback', '');
 }
 foodEditName.addEventListener('input', event => {
     updateFoodName();
     if (!event.isComposing) showFoodSuggestions();
 });
 foodEditName.addEventListener('compositionend', showFoodSuggestions);
-byId('food-edit-cancel').addEventListener('click', () => byId('food-edit').close());
+byId('food-edit-cancel').addEventListener('click', () => { stopFoodEdit(); byId('food-edit').close(); });
 byId('food-edit-delete').addEventListener('click', () => {
     if (!editorOriginal) return;
     draftNutrition.aliments.splice(editorIndex, 1);
     byId('food-edit').close(); drawNutrition(); updateDraft();
 });
-byId('food-edit-form').addEventListener('submit', event => {
-    event.preventDefault();
-    const name = byId('food-edit-name').value.trim();
-    if (!name) return;
-    const result = {aliment: name, categorie: byId('food-edit-category').value};
-    const replaced = editorOriginal && name.toLowerCase() !== editorOriginal.aliment.trim().toLowerCase();
+function editorRow() {
+    const name = foodEditName.value.trim();
+    const result = {aliment:name, categorie:byId('food-edit-category').value};
     for (const [key, field] of Object.entries(foodFields)) {
         const value = field.valueAsNumber;
-        result[key] = Number.isFinite(value) && (!replaced || selectedCatalogueFood || key === 'grammes' || editorTouched.has(key)) ? value : null;
+        result[key] = Number.isFinite(value) && value >= 0 && value <= amounts[key][2] ? value : null;
     }
+    return result;
+}
+function foodEditNeedsLookup(row) {
+    return row.aliment && !selectedCatalogueFood && !nutrientKeys.some(key => editorTouched.has(key))
+        && (!sameFoodName() || (!nutrientKeys.some(key => row[key] !== null)
+            && !nutrientKeys.some(key => Number.isFinite(editorOriginal?.[key]))));
+}
+function refreshFoodEditConfirm(busy) {
+    if (busy) { byId('food-edit-confirm').textContent = 'Estimation…'; return; }
+    const row = editorRow();
+    const estimates = analysisSupported && row.grammes !== 0 && foodEditNeedsLookup(row)
+        && !exactCatalogueFood(row.aliment) && host.hasApiKey?.();
+    byId('food-edit-confirm').textContent = estimates ? 'Estimer et valider' : 'Valider';
+}
+function commitFoodEdit(result, estimated = false) {
     if (!draftNutrition) draftNutrition = {aliments: [], note: ''};
     if (editorIndex < 0 && draftNutrition.aliments.length < 16) draftNutrition.aliments.push(result);
-    else if (editorIndex >= 0) draftNutrition.aliments[editorIndex] = result;
+    else if (editorIndex >= 0 && draftNutrition.aliments[editorIndex] === editorOriginal)
+        draftNutrition.aliments[editorIndex] = result;
     draftAutoUsed = true;
-    byId('food-edit').close(); drawNutrition(); updateDraft();
+    stopFoodEdit();
+    byId('food-edit').close();
+    drawNutrition();
+    updateDraft();
+    if (estimated) message('draft-analysis-status', 'Aliment estimé par l’IA · à vérifier.');
+}
+function finishFoodEditEstimate(detail) {
+    const job = pendingFoodEdit;
+    if (!job || detail?.request !== job.request || !byId('food-edit').open) return false;
+    stopFoodEdit();
+    const rows = detail.result?.aliments;
+    const row = Array.isArray(rows) && rows.length === 1 ? rows[0] : null;
+    if (detail.status !== 'ok' || !row || !Number.isFinite(row.grammes) || row.grammes <= 0 ||
+        !nutrientKeys.some(key => Number.isFinite(row[key]))) {
+        const reasons = {
+            no_key:'Clé API manquante.', key:'Clé API refusée.', quota:'Quota API atteint.',
+            limit:'Limite quotidienne de l’appli atteinte.', busy:'Une autre analyse est en cours.'
+        };
+        message('food-edit-feedback', reasons[detail.status] || 'Estimation indisponible pour cet aliment.');
+        byId('food-edit-free').hidden = false;
+        return true;
+    }
+    const grams = job.row.grammes ?? row.grammes;
+    const result = {...job.row, grammes:grams,
+        categorie:Object.hasOwn(nutritionCategories, row.categorie) ? row.categorie : job.row.categorie};
+    for (const key of nutrientKeys) {
+        const n = Number.isFinite(row[key]) ? row[key] * grams / row.grammes : null;
+        result[key] = n !== null && n >= 0 && n <= amounts[key][2] ? Math.round(n * 1000) / 1000 : null;
+    }
+    if (!nutrientKeys.some(key => result[key] !== null)) {
+        message('food-edit-feedback', 'Valeurs indisponibles pour ce poids.');
+        byId('food-edit-free').hidden = false;
+        return true;
+    }
+    commitFoodEdit(result, true);
+    return true;
+}
+byId('food-edit-free').addEventListener('click', () => {
+    if (!pendingFoodEdit && foodEditName.value.trim()) commitFoodEdit(editorRow());
+});
+byId('food-edit-form').addEventListener('submit', event => {
+    event.preventDefault();
+    if (pendingFoodEdit || !foodEditName.value.trim() || !byId('food-edit').open) return;
+    let result = editorRow();
+    if (foodEditNeedsLookup(result)) {
+        const exact = exactCatalogueFood(result.aliment);
+        if (exact) { useCatalogueFood(exact); result = editorRow(); }
+        else if (analysisSupported && host.hasApiKey?.() && result.grammes !== 0) {
+            dismissFoodSuggestions();
+            byId('food-edit-free').hidden = true;
+            const request = ++analysisSerial;
+            const timer = setTimeout(() => finishFoodEditEstimate({request, status:'error'}), 60000);
+            pendingFoodEdit = {request, row:result, timer};
+            setFoodEditBusy(true);
+            message('food-edit-feedback','Estimation de cet aliment seul…');
+            // Data for a single food, not the whole draft nor its picture.
+            const portion = result.grammes === null ? 'une portion individuelle habituelle' : result.grammes + ' g';
+            try {
+                host.analyzeMeal(request, 'Aliment unique : ' + JSON.stringify(result.aliment) +
+                    '\nPortion consommée : ' + portion + '.', '');
+            } catch (_) { finishFoodEditEstimate({request, status:'error'}); }
+            return;
+        } else if (analysisSupported && typeof host.hasApiKey === 'function' && result.grammes !== 0) {
+            message('food-edit-feedback','Clé API manquante. Tu peux garder cet aliment sans estimation.');
+            byId('food-edit-free').hidden = false;
+            return;
+        }
+    }
+    commitFoodEdit(result);
 });
 let draftDay = '', draftId = '', draftPic = '', draftPending = null;
 const photoOk = value => typeof value === 'string' && /^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(value);
@@ -2968,7 +3089,13 @@ function analyzeDraftNow() {
     pendingAnalysis = ++analysisSerial;
     updateDraft();
     message('draft-analysis-status', 'Analyse en cours…');
-    host.analyzeMeal(pendingAnalysis, byId('draft-note').value.trim(), draftPic);
+    const note = byId('draft-note').value.trim();
+    // The Android bridge sends text as meal context, separate from the image.
+    const portionContext = 'Contexte du repas photographié : quantité consommée par une personne, non le volume du plat partagé. '
+        + 'Sans poids indiqué ni repère fiable, portion individuelle habituelle, poids approximatif. '
+        + 'Les quantités explicitement indiquées prévalent.';
+    const text = draftPic ? portionContext + (note ? '\nDescription et quantités : ' + note : '') : note;
+    host.analyzeMeal(pendingAnalysis, text, draftPic);
 }
 function scheduleAutoAnalysis() {
     stopAnalysisTimer();
@@ -2978,6 +3105,7 @@ function scheduleAutoAnalysis() {
 }
 byId('draft-analyze').addEventListener('click', analyzeDraftNow);
 window.addEventListener('nutrition-analysis', ({detail}) => {
+    if (finishFoodEditEstimate(detail)) return;
     if (pendingAnalysis === null || detail?.request !== pendingAnalysis) return;
     pendingAnalysis = null;
     updateDraft();
