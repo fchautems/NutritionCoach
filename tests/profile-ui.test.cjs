@@ -1280,7 +1280,11 @@ test('une photo lance automatiquement une analyse et le bouton reste disponible 
     app.photo({request:picker, status:'ready', photo:'data:image/jpeg;base64,YWJj'});
     assert.ok(timer);
     timer();
-    assert.deepEqual(sent, [[1, '', 'data:image/jpeg;base64,YWJj']]);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0][0], 1);
+    assert.match(sent[0][1], /une personne, non le volume du plat partagé/);
+    assert.match(sent[0][1], /portion individuelle habituelle/);
+    assert.equal(sent[0][2], 'data:image/jpeg;base64,YWJj');
     win.dispatchEvent(new win.CustomEvent('nutrition-analysis', {detail:{request:1,status:'quota'}}));
     assert.equal(timer, null);
     app.click('draft-analyze');
@@ -1320,10 +1324,372 @@ test('suggère des aliments du catalogue sans imposer de choix ni appeler OpenAI
     key('Enter');
     assert.equal(input.value, 'Crevettes cuites');
     assert.equal(list.hidden, true);
-    assert.equal(app.field('food-value-kcal').value, '');
+    assert.equal(app.field('food-value-grammes').value, '75');
+    assert.equal(app.field('food-value-kcal').value, '64.5');
+    app.fill('food-value-grammes', '50');
+    assert.equal(app.field('food-value-kcal').value, '43');
+    assert.notEqual(app.field('food-value-proteines').value, '');
     app.fill('food-edit-name', 'Plat libre maison');
+    assert.equal(app.field('food-value-kcal').value, '');
     assert.equal(list.hidden, true);
     app.submit('food-edit-form');
     assert.match(app.text('draft-analysis-result'), /Plat libre maison/);
     assert.equal(called.length, 0);
+});
+
+test('crayon sans clavier forcé : nom, poids et valeurs derrière Détails nutritionnels', t => {
+    const app = openApp(t, {capture: {
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay: () => '[]',
+        savePhotoMeal: () => true, saveAnalyzedMeal: () => true, deletePhotoMeal: () => true,
+        supportsMealAnalysis: () => true, analyzeMeal() { assert.fail('appel inattendu'); }
+    }});
+    app.click('draft-add-food');
+    assert.equal(app.document.activeElement.id, 'food-edit-title');
+    assert.equal(app.field('food-edit-details').open, false);
+    assert.equal(app.field('food-value-grammes').closest('details'), null);
+    assert.equal(app.field('food-value-proteines').closest('details').id, 'food-edit-details');
+    app.fill('food-edit-name', 'pain graham');
+    const list = app.field('food-edit-suggestions');
+    assert.equal(list.children[0].textContent, 'Pain complet');
+    list.children[0].click();
+    app.fill('food-value-grammes', '50');
+    assert.equal(app.field('food-value-kcal').value, '106.5');
+    app.submit('food-edit-form');
+    assert.match(app.text('draft-analysis-result'), /Pain complet/);
+    app.document.querySelector('[aria-label="Modifier Pain complet"]').click();
+    assert.equal(app.field('food-value-kcal').value, '106.5');
+    app.fill('food-value-grammes', '100');
+    assert.equal(app.field('food-value-kcal').value, '213');
+    app.fill('food-edit-name', 'abricots au sirop');
+    assert.match(list.children[0].textContent, /Abricot.*sirop/);
+    list.children[0].click();
+    assert.equal(app.field('food-value-grammes').value, '100');
+    assert.equal(app.field('food-value-kcal').value, '62');
+    app.submit('food-edit-form');
+    assert.doesNotMatch(app.text('draft-analysis-result'), /Pain complet/);
+});
+
+function foodApiApp(t) {
+    const calls = [], saved = [];
+    const app = openApp(t, {capture:{
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay: () => '[]',
+        savePhotoMeal: () => true, saveAnalyzedMeal: (...args) => {saved.push(args);return true;},
+        deletePhotoMeal: () => true, supportsMealAnalysis: () => true,
+        hasApiKey: () => true, analyzeMeal: (...args) => calls.push(args)
+    }});
+    const result = (request, status, aliments = []) => {
+        const win = app.document.defaultView;
+        win.dispatchEvent(new win.CustomEvent('nutrition-analysis',
+            {detail:{request,status,result:{aliments,note:''}}}));
+    };
+    const pick = name => app.document.querySelector('[aria-label="Modifier ' + name + '"]').click();
+    return {app,calls,result,saved,pick};
+}
+test('une correction hors base envoie seulement le nom et le poids, puis remplace une seule ligne', t => {
+    const {app,calls,result,saved,pick} = foodApiApp(t);
+    app.fill('draft-note','Mon repas privé');
+    app.click('draft-analyze');
+    result(calls[0][0], 'ok', [
+        {aliment:'Saucisse',categorie:'proteines',grammes:100,kcal:240,lipides:21},
+        {aliment:'Pommes de terre',categorie:'feculents',grammes:150,kcal:110}
+    ]);
+    pick('Saucisse');
+    app.fill('food-edit-name','Bouteffa');
+    app.fill('food-value-grammes','120');
+    assert.equal(calls.length,1,'no call while typing');
+    app.submit('food-edit-form');
+    app.submit('food-edit-form');
+    assert.equal(calls.length,2,'double validation must not start a second request');
+    assert.match(calls[1][1], /Aliment unique.*Boutefas/);
+    assert.match(calls[1][1], /120 g/);
+    assert.doesNotMatch(calls[1][1], /repas privé|Pommes de terre/);
+    assert.equal(calls[1][2],'');
+    result(calls[1][0], 'ok', [{aliment:'Boutefas',categorie:'proteines',grammes:100,kcal:320,lipides:28,proteines:14}]);
+    assert.equal(app.field('food-edit').open,false);
+    app.submit('draft-form');
+    const rows = JSON.parse(saved[0].at(-1)).aliments;
+    assert.deepEqual(rows.map(r => [r.aliment,r.grammes,r.kcal]),[['Boutefas',120,384],['Pommes de terre',150,110]]);
+    assert.equal(rows[0].lipides,33.6);
+    assert.equal(rows[0].fibres,null);
+});
+test('poids seul et nom exact local ne consomment pas l’API, même clé configurée', t => {
+    const {app,calls,pick} = foodApiApp(t);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Pain complet');
+    app.fill('food-value-grammes','100');
+    app.submit('food-edit-form');
+    assert.equal(calls.length,0);
+    pick('Pain complet');
+    assert.equal(app.field('food-value-kcal').value,'213');
+    app.fill('food-value-grammes','50');
+    assert.equal(app.field('food-value-kcal').value,'106.5');
+    app.submit('food-edit-form');
+    assert.equal(calls.length,0);
+});
+test('sur erreur rien n’est écrasé et le texte libre reste enregistré sans relance', t => {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Pain complet');
+    app.submit('food-edit-form');
+    pick('Pain complet');
+    app.fill('food-edit-name','Nom spécial sans fiche');
+    app.submit('food-edit-form');
+    result(calls[0][0],'quota');
+    assert.equal(app.field('food-edit').open,true);
+    assert.match(app.text('draft-analysis-result'),/Pain complet/);
+    assert.match(app.text('food-edit-feedback'),/Quota API/);
+    app.click('food-edit-free');
+    assert.match(app.text('draft-analysis-result'),/Nom spécial sans fiche/);
+    assert.equal(calls.length,1);
+});
+test('annuler ou fermer ignore une estimation retardée, sans toucher au repas', t => {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Pain complet');
+    app.submit('food-edit-form');
+    pick('Pain complet');
+    app.fill('food-edit-name','Nom spécial sans fiche');
+    app.submit('food-edit-form');
+    app.click('food-edit-cancel');
+    result(calls[0][0],'ok',[{aliment:'Autre',grammes:100,kcal:100}]);
+    assert.match(app.text('draft-analysis-result'),/Pain complet/);
+    assert.doesNotMatch(app.text('draft-analysis-result'),/Nom spécial/);
+});
+test('photo : le contexte individuel conserve le poids explicite, sans second appel', t => {
+    const {app,calls} = foodApiApp(t);
+    // Enter an explicit quantity, attach a photo through the native bridge, then analyze.
+    app.document.defaultView.NutritionHost.captureMealPhoto = n =>
+        app.photo({request:n,status:'ready',photo:'data:image/jpeg;base64,YWJj'});
+    app.fill('draft-note','Fondue : 160 g de fromage');
+    app.click('draft-camera');
+    app.click('draft-analyze');
+    assert.equal(calls.length,1);
+    assert.match(calls[0][1], /portion individuelle habituelle/);
+    assert.match(calls[0][1], /Les quantités explicitement indiquées prévalent/);
+    assert.match(calls[0][1], /Fondue : 160 g de fromage/);
+    assert.equal(calls[0][2],'data:image/jpeg;base64,YWJj');
+});
+
+test('un aliment inconnu sans clé garde son poids, sans réutiliser les anciennes macros ni appeler le réseau', t => {
+    const {app,calls,pick} = foodApiApp(t);
+    app.document.defaultView.NutritionHost.hasApiKey = () => false;
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Pain complet');
+    app.submit('food-edit-form');
+    pick('Pain complet');
+    app.fill('food-edit-name','Nouvelle recette maison sans fiche');
+    app.fill('food-value-grammes','120');
+    app.submit('food-edit-form');
+    assert.match(app.text('food-edit-feedback'),/Clé API manquante/);
+    assert.equal(calls.length,0);
+    app.click('food-edit-free');
+    pick('Nouvelle recette maison sans fiche');
+    assert.equal(app.field('food-value-grammes').value,'120');
+    assert.equal(app.field('food-value-kcal').value,'');
+});
+
+test('une correction sans poids demande une portion individuelle et conserve le résultat unique', t => {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Recette maison sans fiche');
+    assert.equal(app.text('food-edit-confirm'),'Estimer et valider');
+    app.submit('food-edit-form');
+    assert.match(calls[0][1], /une portion individuelle habituelle/);
+    result(calls[0][0], 'ok', [{aliment:'Recette maison',grammes:150,kcal:275}]);
+    pick('Recette maison sans fiche');
+    assert.equal(app.field('food-value-grammes').value,'150');
+    assert.equal(app.field('food-value-kcal').value,'275');
+});
+
+test('une réponse ambiguë à plusieurs lignes ne se substitue pas à l’aliment corrigé', t => {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Pain complet');
+    app.submit('food-edit-form');
+    pick('Pain complet');
+    app.fill('food-edit-name','Aliment composite non catalogué');
+    app.submit('food-edit-form');
+    result(calls[0][0], 'ok', [{aliment:'Ingrédient A',grammes:150,kcal:275},{aliment:'Ingrédient B',grammes:35,kcal:53}]);
+    assert.equal(app.field('food-edit').open, true);
+    assert.match(app.text('draft-analysis-result'), /Pain complet/);
+    assert.match(app.text('food-edit-feedback'), /Estimation indisponible/);
+    assert.equal(calls.length, 1);
+});
+
+function photoFondue(t, note, aliments) {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.document.defaultView.NutritionHost.captureMealPhoto = n =>
+        app.photo({request:n,status:'ready',photo:'data:image/jpeg;base64,YWJj'});
+    if (note) app.fill('draft-note',note);
+    app.click('draft-camera');
+    app.click('draft-analyze');
+    result(calls[0][0],'ok',aliments);
+    return {app,calls,pick};
+}
+const fondueFixture = () => [
+    {aliment:'Pain (morceaux pour la fondue)',categorie:'feculents',grammes:120,kcal:320,glucides:76},
+    {aliment:'Fondue au fromage',categorie:'plats',grammes:350,kcal:850,proteines:40,lipides:69,fibres:null}
+];
+test('capture réelle rejouée : les 350 g de fondue sont ramenés à un repère individuel, pas le pain', t => {
+    const {app,calls,pick} = photoFondue(t,'',fondueFixture());
+    assert.match(app.text('draft-analysis-status'), /portion individuelle par défaut/);
+    assert.match(app.text('draft-analysis-result'), /757 kcal/);
+    pick('Fondue au fromage');
+    assert.equal(app.field('food-value-grammes').value,'180');
+    assert.equal(app.field('food-value-kcal').value,'437');
+    assert.equal(app.field('food-value-lipides').value,'35.49');
+    assert.equal(app.field('food-value-fibres').value,'');
+    app.click('food-edit-cancel');
+    pick('Pain (morceaux pour la fondue)');
+    assert.equal(app.field('food-value-grammes').value,'120');
+    assert.equal(app.field('food-value-kcal').value,'320');
+    assert.equal(calls.length,1);
+});
+test('un poids explicitement donné n’est pas plafonné par le repère individuel', t => {
+    const {app,calls,pick} = photoFondue(t,'350 g de fondue au fromage, 120 g de pain',fondueFixture());
+    pick('Fondue au fromage');
+    assert.equal(app.field('food-value-grammes').value,'350');
+    assert.equal(calls.length,1);
+});
+test('fondue chinoise, petite portion et plats ambigus restent hors du garde-fou', t => {
+    const items = fondueFixture();
+    items[1].aliment='Fondue chinoise';
+    items.push({aliment:'Fondue moitié-moitié, préparée',categorie:'plats',grammes:150,kcal:438});
+    items.push({aliment:'Fondue au fromage et pain',categorie:'plats',grammes:350,kcal:950});
+    const {app,pick} = photoFondue(t,'',items);
+    for (const [label,weight] of [['Fondue chinoise','350'],['Fondue moitié-moitié, préparée','150'],
+        ['Fondue au fromage et pain','350']]) {
+        pick(label);
+        assert.equal(app.field('food-value-grammes').value,weight);
+        app.click('food-edit-cancel');
+    }
+});
+
+test('Bouteffa en texte libre est explicité dans le même appel, poids et accompagnement préservés', t => {
+    const {app,calls,result} = foodApiApp(t);
+    app.fill('draft-note','Bouteffa 120 g et pommes de terre');
+    app.click('draft-analyze');
+    assert.equal(calls.length,1);
+    assert.match(calls[0][1],/Boutefas \(charcuterie vaudoise et fribourgeoise de porc fumé, consommée cuite\) 120 g et pommes de terre/);
+    assert.equal(calls[0][2],'');
+    assert.equal(app.field('draft-note').value,'Boutefas 120 g et pommes de terre');
+    result(calls[0][0],'ok',[]);
+    assert.match(app.text('draft-analysis-status'),/L’IA n’a rien reconnu/);
+    assert.equal(calls.length,1,'no paid retry on empty response');
+});
+
+test('faute de frappe plausible : plusieurs fiches, aucun choix imposé et aucun appel avant le choix', t => {
+    const {app,calls} = foodApiApp(t);
+    const win=app.document.defaultView;
+    const old=win.setTimeout;
+    let timer;
+    win.setTimeout = (fn, ms, ...x) => {
+        if (ms===3000) {timer=fn;return 999;}
+        return old(fn,ms,...x);
+    };
+    app.fill('draft-note','brocolu 120 g');
+    assert.equal(app.field('draft-note').value,'brocolu 120 g');
+    assert.equal(app.visible('draft-spelling'),true);
+    const options=app.field('draft-spelling-options').querySelectorAll('button');
+    assert.ok(options.length>=2);
+    assert.match(options[0].textContent,/Brocoli/i);
+    assert.equal(calls.length,0);
+    assert.equal(timer,undefined);
+    options[0].click();
+    assert.match(app.field('draft-note').value,/Brocoli.*120 g/i);
+    assert.equal(app.visible('draft-spelling'),false);
+    assert.ok(timer);
+    timer();
+    assert.equal(calls.length,1);
+});
+
+test('faute dans l’éditeur : les suggestions restent des fiches officielles et peuvent être ignorées', t => {
+    const {app,calls} = foodApiApp(t);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','crevetes');
+    const list=app.field('food-edit-suggestions');
+    assert.equal(list.hidden,false);
+    assert.match(list.firstElementChild.textContent,/Crevettes/i);
+    assert.equal(app.field('food-edit-name').value,'crevetes');
+    list.firstElementChild.click();
+    app.submit('food-edit-form');
+    assert.equal(calls.length,0);
+    assert.match(app.text('draft-analysis-result'),/Crevettes/);
+});
+
+test('le poids d’un Bouteffa déjà estimé se recalcule sans appel et sa graphie se corrige', t => {
+    const {app,calls,result,pick} = foodApiApp(t);
+    app.fill('draft-note','Saucisse et pommes de terre');
+    app.click('draft-analyze');
+    result(calls[0][0],'ok',[{aliment:'Bouteffa',categorie:'proteines',grammes:120,kcal:384}]);
+    pick('Bouteffa');
+    app.fill('food-value-grammes','60');
+    app.submit('food-edit-form');
+    assert.equal(calls.length,1);
+    pick('Boutefas');
+    assert.equal(app.field('food-value-kcal').value,'192');
+});
+
+test('archive complète et mise à jour ne jettent pas un repas ouvert', t => {
+    const backup=[], updates=[];
+    const app = openApp(t,{capture:{
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay: () => '[]',
+        savePhotoMeal: () => true, deletePhotoMeal: () => true,
+        fullBackup: restore=>backup.push(restore),
+        updateInfo: () => '{"version":22,"status":"available"}',
+        applyUpdate: () => updates.push('apply')
+    }});
+    app.fill('draft-note','Repas à conserver');
+    app.click('settings-button');
+    app.click('check-update');
+    app.click('export-full');
+    assert.deepEqual(updates,[]);
+    assert.deepEqual(backup,[]);
+    assert.match(app.text('update-status'),/repas en cours/);
+    app.back();
+    app.submit('draft-form');
+    app.click('settings-button');
+    app.click('export-full');
+    app.click('import-full');
+    assert.deepEqual(backup,[false,true]);
+    app.click('check-update');
+    assert.deepEqual(updates,['apply']);
+});
+
+test('un aliment n’est appris qu’après avoir enregistré le repas puis fonctionne hors API', t => {
+    const cache={};
+    let batches=0;
+    const app=openApp(t,{capture:{
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay:()=> '[]',
+        savePhotoMeal:()=>true,saveAnalyzedMeal:()=>true,deletePhotoMeal:()=>true,
+        supportsMealAnalysis:()=>true,hasApiKey:()=>true,
+        analyzeMeal(){assert.fail('un aliment mémorisé ne doit pas appeler l’API');},
+        personalFoods:()=>JSON.stringify(cache),
+        rememberFoods(payload) {
+            const {aliments:rows}=JSON.parse(payload);
+            assert.equal(rows.length,1);
+            assert.equal(rows[0].aliment,'Boutefas');
+            cache.boutefas={name:'Boutefas',category:'proteines',portion:120,per100g:{kcal:320}};
+            batches++;
+            return true;
+        }
+    }});
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Boutefas');
+    app.fill('food-value-grammes','120');
+    app.fill('food-value-kcal','384');
+    app.submit('food-edit-form');
+    assert.equal(batches,0);
+    app.submit('draft-form');
+    assert.equal(batches,1);
+    app.click('draft-add-food');
+    app.fill('food-edit-name','Boutefas');
+    app.fill('food-value-grammes','60');
+    app.submit('food-edit-form');
+    app.document.querySelector('[aria-label="Modifier Boutefas"]').click();
+    assert.equal(app.field('food-value-grammes').value,'60');
+    assert.equal(app.field('food-value-kcal').value,'192');
+    app.click('food-edit-cancel');
+    app.submit('draft-form');
+    assert.equal(batches,1);
 });

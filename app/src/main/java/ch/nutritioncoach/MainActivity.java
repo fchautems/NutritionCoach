@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private static final int CAPTURE_MEAL_PHOTO = 45;
     private static final int PROFILE_IMPORT = 46;
     private static final int PROFILE_EXPORT = 47;
+    private static final int FULL_IMPORT = 48, FULL_EXPORT = 49;
     private static final String REJECTED_VERSION = "rejected_interface_v1";
 
     private WebView web;
@@ -64,6 +65,9 @@ public final class MainActivity extends Activity {
     private ApiKeyStore apiKey;
     private PhotoMealStore photoMeals;
     private ProfileBackup profileBackup;
+    private PersonalCatalogue personalCatalogue;
+    private FullBackup fullBackup;
+    private SharedPreferences photoPrefs;
     private AlertDialog apiKeyDialog;
     private UiChannel.Package loading;
     private boolean loadingStaged;
@@ -95,7 +99,10 @@ public final class MainActivity extends Activity {
         prefs = getSharedPreferences("nutrition_coach", MODE_PRIVATE);
         journal = new JournalStore(prefs);
         profileBackup = new ProfileBackup(prefs);
-        photoMeals = new PhotoMealStore(getSharedPreferences("nutrition_photo_meals", MODE_PRIVATE));
+        photoPrefs = getSharedPreferences("nutrition_photo_meals", MODE_PRIVATE);
+        photoMeals = new PhotoMealStore(photoPrefs);
+        personalCatalogue = new PersonalCatalogue(prefs);
+        fullBackup = new FullBackup(prefs, photoPrefs);
         apiKey = new ApiKeyStore(getSharedPreferences("nutrition_credentials", MODE_PRIVATE));
         channel = new UiChannel(getFilesDir(), stableBuild());
         withingsSupported = Build.VERSION.SDK_INT >= 34 && WithingsReader.available(this);
@@ -441,6 +448,65 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private void chooseFullBackup(boolean restore) {
+        if (!ready || isDestroyed()) return;
+        try {
+            Intent picker = restore ? ProfileBackup.openDocument() : new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json")
+                    .putExtra(Intent.EXTRA_TITLE, "NutritionCoach-" + LocalDate.now() + ".json");
+            startActivityForResult(picker, restore ? FULL_IMPORT : FULL_EXPORT);
+        } catch (ActivityNotFoundException | SecurityException e) {
+            backupNotice("Le sélecteur de fichiers n’est pas disponible.");
+        }
+    }
+
+    private void handleFullBackup(int code, int result, Intent data) {
+        if (isDestroyed() || result != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        worker.execute(() -> {
+            try {
+                if (code == FULL_EXPORT) {
+                    byte[] bytes = fullBackup.export(LocalDate.now());
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                        if (out == null) throw new IOException();
+                        out.write(bytes);
+                    }
+                    ui.post(() -> backupNotice("Sauvegarde complète enregistrée."));
+                } else {
+                    JSONObject checked;
+                    try (InputStream in = getContentResolver().openInputStream(uri)) {
+                        checked = FullBackup.read(in, LocalDate.now());
+                    }
+                    ui.post(() -> {
+                        if (!isDestroyed()) new AlertDialog.Builder(this)
+                                .setTitle("Importer la sauvegarde ?")
+                                .setMessage("Les éléments manquants seront ajoutés. Tes saisies actuelles et ta clé API ne seront pas remplacées.")
+                                .setNegativeButton("Annuler", null)
+                                .setPositiveButton("Importer", (dialog, button) -> restoreFullBackup(checked)).show();
+                    });
+                }
+            } catch (IOException | JSONException | RuntimeException e) {
+                ui.post(() -> backupNotice(code == FULL_IMPORT ? "Fichier de sauvegarde non valide. Aucun changement."
+                        : "La sauvegarde complète n’a pas pu être écrite."));
+            }
+        });
+    }
+
+    private void restoreFullBackup(JSONObject data) {
+        worker.execute(() -> {
+            boolean success;
+            try { success = fullBackup.restore(data, LocalDate.now()); }
+            catch (JSONException | RuntimeException e) { success = false; }
+            boolean restored = success;
+            ui.post(() -> {
+                if (isDestroyed()) return;
+                if (restored) web.evaluateJavascript("window.dispatchEvent(new Event('nutrition-full-restored'))", null);
+                backupNotice(restored ? "Sauvegarde importée, sans remplacer tes saisies." : "Import impossible.");
+            });
+        });
+    }
+
     private void backupNotice(String notice) {
         if (!isDestroyed()) Toast.makeText(this, notice, Toast.LENGTH_LONG).show();
     }
@@ -499,6 +565,10 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation")
     protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
+        if (code == FULL_IMPORT || code == FULL_EXPORT) {
+            handleFullBackup(code, result, data);
+            return;
+        }
         if (code == PROFILE_IMPORT || code == PROFILE_EXPORT) {
             handleProfileBackup(code, result, data);
             return;
@@ -652,7 +722,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public boolean addEntry(String date, String meal, String name, String kcal) {
             try {
-                return journal.addEntry(date, meal, name, kcal);
+                synchronized (prefs) { return journal.addEntry(date, meal, name, kcal); }
             } catch (JSONException e) {
                 return false;
             }
@@ -660,18 +730,31 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public boolean deleteEntry(String id) {
             try {
-                return journal.deleteEntry(id);
+                synchronized (prefs) { return journal.deleteEntry(id); }
             } catch (JSONException e) {
                 return false;
             }
         }
 
         @JavascriptInterface public boolean saveGoal(String kcal) {
-            return journal.saveGoal(kcal);
+            synchronized (prefs) { return journal.saveGoal(kcal); }
         }
 
         @JavascriptInterface public void profileBackup(boolean restore) {
             ui.post(() -> chooseProfileBackup(restore));
+        }
+
+        @JavascriptInterface public void fullBackup(boolean restore) {
+            ui.post(() -> chooseFullBackup(restore));
+        }
+
+        @JavascriptInterface public String personalFoods() {
+            try { return personalCatalogue.read().toString(); } catch (JSONException e) { return "{}"; }
+        }
+
+        @JavascriptInterface public boolean rememberFoods(String json) {
+            if (json == null || json.length() > 24000) return false;
+            try { return personalCatalogue.remember(new JSONObject(json)); } catch (JSONException e) { return false; }
         }
 
         @JavascriptInterface public boolean hasApiKey() {
@@ -699,21 +782,27 @@ public final class MainActivity extends Activity {
         }
 
         @JavascriptInterface public boolean savePhotoMeal(String id, String day, String time, String note, String photo) {
-            try { return photoMeals.save(id, day, time, note, photo); } catch (JSONException e) { return false; }
+            synchronized (photoPrefs) {
+                try { return photoMeals.save(id, day, time, note, photo); } catch (JSONException e) { return false; }
+            }
         }
 
         @JavascriptInterface public boolean saveAnalyzedMeal(String id, String day, String time, String note,
                                                               String photo, String json) {
             if (!personalAnalysisBuild() || json == null || json.length() > 24000) return false;
-            try {
-                JSONObject nutrition = MealNutrition.normalize(new JSONObject(json));
-                return nutrition.getJSONArray("aliments").length() > 0
-                        && photoMeals.save(id, day, time, note, photo, nutrition);
-            } catch (JSONException e) { return false; }
+            synchronized (photoPrefs) {
+                try {
+                    JSONObject nutrition = MealNutrition.normalize(new JSONObject(json));
+                    return nutrition.getJSONArray("aliments").length() > 0
+                            && photoMeals.save(id, day, time, note, photo, nutrition);
+                } catch (JSONException e) { return false; }
+            }
         }
 
         @JavascriptInterface public boolean deletePhotoMeal(String id) {
-            try { return photoMeals.remove(id); } catch (JSONException e) { return false; }
+            synchronized (photoPrefs) {
+                try { return photoMeals.remove(id); } catch (JSONException e) { return false; }
+            }
         }
 
         @JavascriptInterface public void pickMealPhoto(int request) {

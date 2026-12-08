@@ -27,3 +27,15 @@
   photo, plats composés et texte libre, puis comparer coût et qualité. Une
   fiche locale fiable prime sur une estimation ; remplacer un aliment ne
   doit envoyer que cette ligne si aucun résultat local n'est disponible.
+
+## Sauvegarde complète et aliments personnels
+La version native 1.0.1 garde le même identifiant et certificat stables.
+Elle conserve les préférences historiques sans migration ni réinitialisation.
+Les nouveaux aliments valorisés sont mémorisés après l’enregistrement du repas,
+dans une base personnelle locale distincte des données suisses officielles.
+La sauvegarde complète rassemble profil, objectif, pesées, journal manuel,
+repas avec photos et catalogue personnel dans un seul JSON, sans clé API.
+La restauration ajoute les éléments absents ; les entrées déjà présentes
+sur l’appareil ont priorité et un second import ne les duplique pas.
+Un brouillon non enregistré doit être enregistré avant la mise à jour ou
+la sauvegarde. L’export du profil seul reste lisible via l’ancien import.

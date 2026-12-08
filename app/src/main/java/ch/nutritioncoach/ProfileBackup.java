@@ -77,7 +77,7 @@ final class ProfileBackup {
         }
     }
 
-    private static JSONObject cleanProfile(JSONObject input, LocalDate today) throws JSONException {
+    static JSONObject cleanProfile(JSONObject input, LocalDate today) throws JSONException {
         String name = requiredText(input, "name").trim();
         if (name.isEmpty() || name.length() > 60) throw new JSONException("Invalid name");
         String sex = option(requiredText(input, "sex"), "female", "male", "other", "undisclosed");
