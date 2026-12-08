@@ -27,3 +27,14 @@
   photo, plats composés et texte libre, puis comparer coût et qualité. Une
   fiche locale fiable prime sur une estimation ; remplacer un aliment ne
   doit envoyer que cette ligne si aucun résultat local n'est disponible.
+
+## Catalogue de l’éditeur d’aliments
+L’interface 20 utilise les 1 246 fiches de la Base de données suisse des
+valeurs nutritives V7.1 (OSAV), uniquement pour les suggestions de l’éditeur.
+Les valeurs par 100 g de portion comestible sont calculées au poids choisi.
+Les mentions non numériques, y compris les traces, restent inconnues.
+Le catalogue d’origine et ses identifiants de journal ne sont pas modifiés.
+
+Pour régénérer les données, télécharger la [source officielle](https://naehrwertdaten.ch/fr/telechargement/)
+puis lancer `python3 tools/build_food_catalogue.py source.xlsx catalogue.json`
+(avec openpyxl) et remplacer le tableau `osavFoodCatalogue` dans le HTML.

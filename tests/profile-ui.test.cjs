@@ -1320,10 +1320,47 @@ test('suggère des aliments du catalogue sans imposer de choix ni appeler OpenAI
     key('Enter');
     assert.equal(input.value, 'Crevettes cuites');
     assert.equal(list.hidden, true);
-    assert.equal(app.field('food-value-kcal').value, '');
+    assert.equal(app.field('food-value-grammes').value, '75');
+    assert.equal(app.field('food-value-kcal').value, '64.5');
+    app.fill('food-value-grammes', '50');
+    assert.equal(app.field('food-value-kcal').value, '43');
+    assert.notEqual(app.field('food-value-proteines').value, '');
     app.fill('food-edit-name', 'Plat libre maison');
+    assert.equal(app.field('food-value-kcal').value, '');
     assert.equal(list.hidden, true);
     app.submit('food-edit-form');
     assert.match(app.text('draft-analysis-result'), /Plat libre maison/);
     assert.equal(called.length, 0);
+});
+
+test('crayon sans clavier forcé : nom, poids et valeurs derrière Détails nutritionnels', t => {
+    const app = openApp(t, {capture: {
+        captureMealPhoto() {}, pickMealPhoto() {}, photoMealsForDay: () => '[]',
+        savePhotoMeal: () => true, saveAnalyzedMeal: () => true, deletePhotoMeal: () => true,
+        supportsMealAnalysis: () => true, analyzeMeal() { assert.fail('appel inattendu'); }
+    }});
+    app.click('draft-add-food');
+    assert.equal(app.document.activeElement.id, 'food-edit-title');
+    assert.equal(app.field('food-edit-details').open, false);
+    assert.equal(app.field('food-value-grammes').closest('details'), null);
+    assert.equal(app.field('food-value-proteines').closest('details').id, 'food-edit-details');
+    app.fill('food-edit-name', 'pain graham');
+    const list = app.field('food-edit-suggestions');
+    assert.equal(list.children[0].textContent, 'Pain complet');
+    list.children[0].click();
+    app.fill('food-value-grammes', '50');
+    assert.equal(app.field('food-value-kcal').value, '106.5');
+    app.submit('food-edit-form');
+    assert.match(app.text('draft-analysis-result'), /Pain complet/);
+    app.document.querySelector('[aria-label="Modifier Pain complet"]').click();
+    assert.equal(app.field('food-value-kcal').value, '106.5');
+    app.fill('food-value-grammes', '100');
+    assert.equal(app.field('food-value-kcal').value, '213');
+    app.fill('food-edit-name', 'abricots au sirop');
+    assert.match(list.children[0].textContent, /Abricot.*sirop/);
+    list.children[0].click();
+    assert.equal(app.field('food-value-grammes').value, '100');
+    assert.equal(app.field('food-value-kcal').value, '62');
+    app.submit('food-edit-form');
+    assert.doesNotMatch(app.text('draft-analysis-result'), /Pain complet/);
 });
