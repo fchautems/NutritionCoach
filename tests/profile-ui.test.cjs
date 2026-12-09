@@ -1886,7 +1886,7 @@ test('la base d’un résultat IA est distinguée du catalogue et l’annotation
 });
 
 // Night batch, passage 1: JSON round trips deliberately create fresh Android objects.
-// TODOs express the intended UI contract; they must become ordinary tests in passage 2.
+// A saved photo alone never proves the provenance of each food.
 function nightRoundTrip(t, {remembered = false} = {}) {
     const journal = [];
     const capture = {
@@ -1924,8 +1924,7 @@ function nightRoundTrip(t, {remembered = false} = {}) {
     return {app:reopened,journal,calls};
 }
 
-test('nuit : quiche mémorisée, le repère reste visible après sauvegarde JSON et crayon',
-    {todo:'UI 25 perd la WeakMap ; rétablir seulement les faits de la note conservée'},t=>{
+test('nuit : quiche mémorisée, le repère reste visible après sauvegarde JSON et crayon',t=>{
     const {app,journal,calls}=nightRoundTrip(t,{remembered:true});
     assert.match(journal[0].nutrition.note,/Origine des valeurs non enregistrée/);
     assert.equal(calls.length,0);
@@ -1935,8 +1934,7 @@ test('nuit : quiche mémorisée, le repère reste visible après sauvegarde JSON
     assert.doesNotMatch(basis.textContent,/OSAV|mesuré|d’après la photo/);
 });
 
-test('nuit : photo sauvegardée, réouverture honnête sans provenance inventée',
-    {todo:'UI 25 ne conserve pas la provenance par aliment ; afficher explicitement la limite'},t=>{
+test('nuit : photo sauvegardée, réouverture honnête sans provenance inventée',t=>{
     const {app,journal,calls}=nightRoundTrip(t);
     assert.equal(journal[0].nutrition.note,'');
     assert.equal(calls.length,1);
@@ -1961,12 +1959,110 @@ test('nuit : sauvegarde JSON conserve zéro, inconnue et valeurs de la quiche',t
     assert.equal(journal.length,1);
 });
 
-test('nuit : une ancienne note mémorisée ne devient pas un faux repère après édition',
-    {todo:'La note conservée doit être invalidée quand ses quantités changent'},t=>{
+test('nuit : une ancienne note mémorisée ne devient pas un faux repère après édition',t=>{
     const {app,journal}=nightRoundTrip(t,{remembered:true});
     app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
     app.fill('food-value-grammes','80');
     app.submit('food-edit-form'); app.submit('draft-form');
     assert.equal(journal[0].nutrition.aliments[0].grammes,80);
     assert.doesNotMatch(journal[0].nutrition.note,/160 g|320 kcal/);
+});
+
+function nightSavedApp(t, note, foods) {
+    const journal=[{id:'synthetic-saved',date:today,time:'19:00',note:'Repas synthétique',
+        photo:'data:image/jpeg;base64,YWJj',nutrition:{aliments:foods,note}}];
+    const capture={
+        captureMealPhoto(){},pickMealPhoto(){},deletePhotoMeal:()=>true,savePhotoMeal:()=>false,
+        photoMealsForDay:()=>JSON.stringify(journal),supportsMealAnalysis:()=>true,hasApiKey:()=>false,
+        analyzeMeal:()=>assert.fail('aucun appel après réouverture'),
+        saveAnalyzedMeal(id,date,time,note,photo,json){
+            journal[0]={id,date,time,note,photo,nutrition:JSON.parse(json)};return true;
+        }
+    };
+    const app=openApp(t,{capture});
+    app.field('photo-log').querySelector('button').click();
+    return {app,journal,capture};
+}
+const nightQuiche = (extra={}) => ({aliment:'Quiche aux épinards',categorie:'plats',grammes:160,kcal:320,...extra});
+const nightRememberedNote = 'Mes aliments : 160 g, portion mémorisée · ≈ 200 kcal / 100 g. Origine des valeurs non enregistrée.';
+
+test('nuit : un repère ancien contradictoire ou global ne s’attribue à aucun aliment',t=>{
+    for(const foods of [
+        [nightQuiche({grammes:80,kcal:160})],
+        [nightQuiche({kcal:400})],
+        [nightQuiche({grammes:0,kcal:0})],
+        [nightQuiche(),{aliment:'Pain',categorie:'feculents',grammes:40,kcal:100}]
+    ]) {
+        const {app}=nightSavedApp(t,nightRememberedNote,foods);
+        const result=app.field('draft-analysis-result');
+        assert.doesNotMatch(result.textContent,/portion mémorisée|200 kcal \/ 100 g|Infinity|NaN/);
+        for(const basis of result.querySelectorAll('.nutrition-basis'))
+            assert.match(basis.textContent,/Origine des valeurs non enregistrée/);
+    }
+});
+
+test('nuit : poids saisi, énergie nulle et énergie inconnue sont relus sans division abusive',t=>{
+    for(const [kcal,energy] of [[0,'≈ 0 kcal / 100 g'],[null,'calories inconnues']]) {
+        const note=`Mes aliments : 160 g, poids saisi · ${energy}. Origine des valeurs non enregistrée.`;
+        const {app}=nightSavedApp(t,note,[nightQuiche({kcal})]);
+        const basis=app.field('draft-analysis-result').querySelector('.nutrition-basis');
+        assert.ok(basis.textContent.includes(energy));
+        assert.match(basis.textContent,/poids saisi \(note conservée\)/);
+        assert.doesNotMatch(basis.textContent,/portion mémorisée|mesuré/);
+    }
+});
+
+test('nuit : édition des calories invalide le repère même si le poids ne change pas',t=>{
+    const {app,journal,capture}=nightSavedApp(t,nightRememberedNote,[nightQuiche()]);
+    app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
+    app.fill('food-value-kcal','400');
+    app.submit('food-edit-form'); app.submit('draft-form');
+    assert.equal(journal[0].nutrition.aliments[0].kcal,400);
+    assert.doesNotMatch(journal[0].nutrition.note,/portion mémorisée|200 kcal/);
+    const again=openApp(t,{capture});
+    again.field('photo-log').querySelector('button').click();
+    assert.doesNotMatch(again.text('draft-analysis-result'),/portion mémorisée|200 kcal/);
+});
+
+test('nuit : ajouter ou supprimer un aliment retire le repère global généré',t=>{
+    const add=nightSavedApp(t,nightRememberedNote,[nightQuiche()]);
+    add.app.click('draft-add-food');
+    add.app.fill('food-edit-name','Aliment synthétique');
+    add.app.fill('food-value-grammes','50');
+    add.app.fill('food-value-kcal','100');
+    add.app.submit('food-edit-form'); add.app.submit('draft-form');
+    assert.equal(add.journal[0].nutrition.aliments.length,2);
+    assert.doesNotMatch(add.journal[0].nutrition.note,/portion mémorisée/);
+
+    const del=nightSavedApp(t,nightRememberedNote,[nightQuiche(),
+        {aliment:'Pain',categorie:'feculents',grammes:40,kcal:100}]);
+    del.app.field('draft-analysis-result').querySelector('[aria-label="Modifier Pain"]').click();
+    del.app.click('food-edit-delete'); del.app.submit('draft-form');
+    assert.equal(del.journal[0].nutrition.aliments.length,1);
+    assert.doesNotMatch(del.journal[0].nutrition.note,/portion mémorisée/);
+});
+
+test('nuit : une note libre reste une note, sans devenir une provenance par aliment',t=>{
+    const note='Recette familiale ; garniture incertaine. <img src=x onerror=alert(1)>';
+    const {app,journal}=nightSavedApp(t,note,[nightQuiche()]);
+    assert.ok(app.text('draft-analysis-result').includes(note));
+    assert.equal(app.field('draft-analysis-result').querySelector('img'),null);
+    assert.match(app.field('draft-analysis-result').querySelector('.nutrition-basis').textContent,/Origine/);
+    app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
+    app.fill('food-value-grammes','80');
+    app.submit('food-edit-form'); app.submit('draft-form');
+    assert.equal(journal[0].nutrition.note,note);
+});
+
+test('nuit : annuler une correction ou valider sans changement conserve la note et son repère',t=>{
+    const {app,journal,capture}=nightSavedApp(t,nightRememberedNote,[nightQuiche()]);
+    const edit=()=>app.field('draft-analysis-result').querySelector('[aria-label="Modifier Quiche aux épinards"]').click();
+    edit(); app.fill('food-value-grammes','80'); app.click('food-edit-cancel');
+    assert.match(app.field('draft-analysis-result').querySelector('.nutrition-basis').textContent,/note conservée/);
+    edit(); app.submit('food-edit-form'); app.submit('draft-form');
+    assert.equal(journal[0].nutrition.note,nightRememberedNote);
+    assert.equal(journal[0].nutrition.aliments[0].grammes,160);
+    const reopened=openApp(t,{capture});
+    reopened.field('photo-log').querySelector('button').click();
+    assert.match(reopened.field('draft-analysis-result').querySelector('.nutrition-basis').textContent,/note conservée/);
 });

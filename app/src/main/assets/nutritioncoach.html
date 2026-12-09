@@ -1335,6 +1335,26 @@ const nutritionBasis = new WeakMap();
 const formatNutrition = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 1});
 let analysisSerial = 0, pendingAnalysis = null, photoOnlyAnalysis = false, draftNutrition = null, editorIndex = -1;
 let analysisTimer = null, draftAutoUsed = false, draftFromCatalogue = false, savedPhotoRows = [];
+const unknownNutritionBasis = 'Origine des valeurs non enregistrée.';
+function rememberedBasisNote() {
+    // UI 25 persisted this meal-level note, but no per-food provenance.
+    return typeof draftNutrition?.note === 'string' && draftNutrition.note.match(
+        /^Mes aliments : (.+) g, (portion mémorisée|poids saisi) · (≈ .+ kcal \/ 100 g|calories inconnues)\. Origine des valeurs non enregistrée\.$/);
+}
+function savedNutritionBasis(item) {
+    const note = rememberedBasisNote();
+    if (!note || draftNutrition.aliments.length !== 1 || draftNutrition.aliments[0] !== item
+        || !Number.isFinite(item.grammes) || item.grammes <= 0
+        || note[1] !== formatNutrition.format(item.grammes)) return null;
+    const energy = Number.isFinite(item.kcal)
+        ? '≈ ' + formatNutrition.format(item.kcal * 100 / item.grammes) + ' kcal / 100 g'
+        : 'calories inconnues';
+    if (note[3] !== energy) return null;
+    return note[3] + ' · ' + note[2] + ' (note conservée) · ' + unknownNutritionBasis;
+}
+function invalidateRememberedBasis() {
+    if (rememberedBasisNote()) draftNutrition.note = unknownNutritionBasis;
+}
 function stopAnalysisTimer() { clearTimeout(analysisTimer); analysisTimer = null; }
 function clearAnalysis() {
     stopAnalysisTimer();
@@ -1409,7 +1429,7 @@ function drawNutrition() {
             if (Number.isFinite(item.kcal)) bits.push('≈ ' + formatNutrition.format(item.kcal) + ' kcal');
             values.textContent = bits.join(' · ') || 'Valeurs inconnues';
             main.append(name, values);
-            const basis = nutritionBasis.get(item);
+            const basis = nutritionBasis.get(item) || savedNutritionBasis(item) || unknownNutritionBasis;
             if (basis) {
                 const source = document.createElement('small');
                 source.className = 'nutrition-basis';
@@ -1445,7 +1465,8 @@ function drawNutrition() {
     if (draftNutrition.note) {
         const hint = document.createElement('p');
         hint.className = 'hint';
-        hint.textContent = draftNutrition.note;
+        hint.textContent = rememberedBasisNote() && !savedNutritionBasis(foods[0])
+            ? unknownNutritionBasis : draftNutrition.note;
         details.append(hint);
     }
     output.append(details);
@@ -3075,6 +3096,7 @@ foodEditName.addEventListener('compositionend', showFoodSuggestions);
 byId('food-edit-cancel').addEventListener('click', () => { stopFoodEdit(); byId('food-edit').close(); });
 byId('food-edit-delete').addEventListener('click', () => {
     if (!editorOriginal) return;
+    invalidateRememberedBasis();
     draftFromCatalogue = false;
     draftNutrition.aliments.splice(editorIndex, 1);
     byId('food-edit').close(); drawNutrition(); updateDraft();
@@ -3103,10 +3125,14 @@ function refreshFoodEditConfirm(busy) {
     byId('food-edit-confirm').textContent = estimates ? 'Estimer et valider' : 'Valider';
 }
 function commitFoodEdit(result, estimated = false) {
-    if (draftFromCatalogue) draftNutrition.note = '';
+    const unchanged = editorOriginal && ['aliment','categorie',...Object.keys(amounts)]
+        .every(key => (result[key] ?? null) === (editorOriginal[key] ?? null));
+    if (!unchanged) invalidateRememberedBasis();
+    if (draftFromCatalogue && !unchanged) draftNutrition.note = '';
     draftFromCatalogue = false;
     stopAnalysisTimer();
     if (!draftNutrition) draftNutrition = {aliments: [], note: ''};
+    if (unchanged && nutritionBasis.has(editorOriginal)) nutritionBasis.set(result,nutritionBasis.get(editorOriginal));
     const base = selectedCatalogueFood;
     if (estimated) {
         nutritionBasis.set(result,'Estimé par l’IA pour cet aliment');

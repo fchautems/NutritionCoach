@@ -45,9 +45,35 @@ Commande (dépendance jsdom 26.1.0 installée hors dépôt) :
 - Clone Git HTTPS disponible, push Git direct sans authentification disponible : utiliser les écritures du connecteur GitHub pour conserver la branche candidate, sans credentials locaux.
 - SDK Android/Gradle non disponibles ici ; tests Java natifs, compilation, émulateur et téléphone réel non exécutés au passage 1. Les essais d’export/restauration natifs restent à faire indépendamment si des dépendances publiques suffisent. Pas de demande de manipulation du Pixel ou du PC.
 
-## Passage 2 — à faire
+## Passage 2 — 2026-12-09, terminé
 
-Reprendre cette branche, comparer la PR et le canal en lecture seule. Choisir le minimum utile : afficher les faits de la note effectivement conservée pour les anciennes fiches, indiquer l’origine non enregistrée quand absente, et empêcher qu’une édition conserve un ancien repère trompeur. Ne pas inférer une origine par photo ou par nom ; ne pas recycler un ancien repère après édition. Examiner aussi les repas à plusieurs aliments afin de ne pas attribuer une note globale à chacun. Convertir les trois TODO en vrais tests, compléter selon les cas de régression, exécuter la suite. Un vrai champ par aliment nécessitant modification native/validation archive peut attendre une version Android regroupée. Ne changer la requête IA que sur gain démontré par simulation.
+### Changement concret
+
+Correctif limité à l’interface HTML, sur la branche candidate existante. Aucun changement de version native, de contrat JSON, de sauvegarde, de requête IA ou de canal stable.
+
+- Après relecture JSON/crayon, l’ancienne note structurée produite par UI 25 peut redevenir un repère visible sous une quiche mémorisée. Conditions : un aliment unique, poids strictement positif, poids et densité énergétique compatibles avec les valeurs formatées de la note. Le libellé indique explicitement « note conservée » et « Origine des valeurs non enregistrée ». La note n’est pas une preuve de recette, de source officielle ou de poids mesuré.
+- Si aucun repère enregistré n’est exploitable (notamment photo sauvegardée avec note vide), le libellé indique « Origine des valeurs non enregistrée. ». Ne pas prétendre restaurer la provenance photo que le schéma natif n’a pas sauvegardée par aliment.
+- La note générée est invalidée à la validation d’une modification effective, à l’ajout ou à la suppression d’un aliment. Ainsi le « 160 g, portion mémorisée » ancien ne survit pas à la correction à 80 g ; les calories modifiées ne gardent pas un ancien repère pour 100 g.
+- Une note globale ou dont les quantités contredisent les lignes n’est pas présentée comme un repère actuel. Les notes libres et commentaires sont préservés et affichés comme texte, sans attribution automatique aux aliments ni interprétation HTML.
+- Choix conservateur : si les arrondis de la note ne concordent pas avec les valeurs relues, afficher l’origine inconnue plutôt que reconstruire un repère douteux. Aucun nouveau clic ni appel IA ajouté.
+
+### Vérifications exécutées
+
+- PR #21 relue par le connecteur : toujours ouverte/brouillon, tête `f4a87baca396a00f7f33b2add72bbb3767e81216`.
+- `git ls-remote` et fetch : tête ui-stable toujours `b958ea61cfd7e098033fd30b85075fabc3460ae0`. Signature ECDSA et SHA-256 de l’UI 25 revérifiés avec la clé publique Android : réussis. Aucun changement du canal.
+- Suite complète : 72 tests DOM réussis, 0 échec, 0 TODO. Les trois régressions du premier passage passent désormais en tests ordinaires.
+- Six tests supplémentaires couvrent note contradictoire ou globale (dont masse nulle), poids saisi avec énergie zéro ou inconnue, modification des calories sans changement du poids avec nouvelle réouverture, ajout/suppression, conservation d’une note libre et absence d’injection HTML.
+- Les 10 tests nommés « nuit : » passent également sous `TZ=Europe/Zurich`.
+- `git diff --check` réussi. Données, poids et réponses IA exclusivement synthétiques ; aucun appel payant, aucune clé personnelle utilisée.
+- Dépendance de test disponible ici : `NODE_PATH=/workspace/scratch/4883b95b2335/nc-test-deps/node_modules` (jsdom 26.1.0). Réinstaller hors dépôt si cet emplacement est nettoyé.
+
+Les tests sont des tests DOM avec pont Android simulé. Aucune compilation Android, aucun test d’archive natif, aucun émulateur ni téléphone réel au passage 2. Le fichier unique de sauvegarde/restauration et l’ergonomie mobile restent au troisième passage. La requête IA est conservée : les défauts reproduits concernent le cycle de vie de l’interface et les notes, aucun gain de requête n’est démontré.
+
+### Point de reprise
+
+Au passage 3, reprendre la branche candidate, puis faire la revue ergonomique et les contrôles de données possibles indépendamment du Pixel. Annuler une correction ou confirmer sans changer les champs conserve la note et le repère existants ; ce parcours est aussi testé après nouvelle réouverture. Le HTML candidat fait 274 929 octets, sous la limite de chargement de 512 Kio.
+
+Un vrai champ durable par aliment peut être regroupé avec la future version native ; ce lot ne prétend pas rétablir une provenance qui n’existe plus dans les anciennes données. Les accès Activity/Brain/Dot Cloud/DM restent non exposés dans cette session ; ne pas prétendre les avoir actualisés. Aucun APK envoyé, aucune PR fusionnée, aucun canal basculé.
 
 ## Passage 3 — à faire
 
