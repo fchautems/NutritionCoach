@@ -75,6 +75,47 @@ Au passage 3, reprendre la branche candidate, puis faire la revue ergonomique et
 
 Un vrai champ durable par aliment peut être regroupé avec la future version native ; ce lot ne prétend pas rétablir une provenance qui n’existe plus dans les anciennes données. Les accès Activity/Brain/Dot Cloud/DM restent non exposés dans cette session ; ne pas prétendre les avoir actualisés. Aucun APK envoyé, aucune PR fusionnée, aucun canal basculé.
 
-## Passage 3 — à faire
+## Passage 3 — 2026-12-09, terminé
 
-Revoir le rendu mobile et les parcours pertinents (sans prétendre à un appareil réel). Contrôler conservation du journal, aliments mémorisés, fichier unique sauvegarde/restauration, idempotence et exclusion des secrets avec données synthétiques. Tester la limite photo si utile sans forcer un APK. Mettre ce point de reprise et PROJECT_STATE.md à jour. Envoyer un seul bilan français court dans le DM demandé si cette capacité existe ; sinon exposer clairement la limite de livraison. Désactiver uniquement le lot nocturne `Automation_268f0b64ca508191b0c1c7fb9f73103d` après le troisième passage ; aucune nouvelle automation.
+### Vérification mobile réellement exécutée
+
+Chromium headless **158.0.8127.0**, contrôlé par Playwright **1.62.1** avec pont Android simulé, réseau de page interdit. Formats tactiles **360×800** et **412×915**, locale fr-CH et fuseau Europe/Zurich. Il s’agit d’une simulation de navigateur de bureau, pas d’une WebView Android ni d’un téléphone.
+
+- Quiche mémorisée : relecture JSON, crayon, libellé issu de la note conservée, poids 160 → 80 g, validation, enregistrement, nouvelle page puis réouverture. Résultat 160 kcal, protéines 0 et fibres null conservés ; un seul repas, une seule sauvegarde. Aucun ancien repère « 160 g » après modification.
+- Ligne et libellé sans débordement horizontal : largeurs de ligne environ 288,8 et 340,8 px. Cible du crayon mesurée **45,6×45,6 px CSS** dans les deux formats.
+- Ouverture de l’éditeur : focus sur le titre, pas sur un champ ; détails nutritionnels fermés. Pas de clavier imposé par l’interface à l’ouverture. Aucun test de clavier physique/Android.
+- Hauteur réduite à **460 px** pour éprouver l’espace disponible : ouverture des détails, saisie de 170 kcal et validation atteignable par défilement. Cela simule l’encombrement, pas un vrai clavier.
+- Après correction : relecture avec le HTML précédent UI 25, même total, ancienne saisie sans type de repas et saisie du midi toujours consultables. Le catalogue personnel et le profil/objectif sont inchangés dans le pont simulé.
+- La demande de sauvegarde complète est bloquée tant qu’un repas reste ouvert ; après fermeture, export et import invoquent les deux opérations attendues. Les octets de l’archive sont testés séparément en JVM, pas simulés par ce parcours de navigateur.
+- Aucune erreur JavaScript ni requête réseau inattendue. Captures synthétiques inspectées : repère sur écran étroit et large, éditeur en hauteur réduite. Les retours à la ligne restent lisibles ; aucun changement esthétique supplémentaire justifié.
+- Le premier essai de navigateur cherchait une entrée de midi dans la section des anciennes saisies, puis dans un volet encore fermé : correction du scénario de test pour ouvrir le bon repas et son volet ; aucun défaut produit ni changement de l’application lié à cela.
+
+Le Chromium système était incomplet et le téléchargement Playwright standard refusé (HTTP 403). Le binaire de test a pu être obtenu par le paquet public **@sparticuz/chromium 158.0.1** ; la vérification mobile a donc été exécutée malgré ce premier blocage.
+
+### Journal, aliments mémorisés et fichier unique
+
+**26 tests JVM réussis** (23 préexistants + 3 nouveaux), avec Java 21, JUnit 4.13.2 et org.json 20240303. Le code Java du cœur est compilé par ECJ en niveau Java 17 ; les préférences sont des doubles en mémoire. Le SDK Android est absent : les signatures Intent et AtomicFile sont des substituts de compilation qui lèvent une exception si appelés, donc ni le sélecteur de fichier ni l’IO Android ne sont prétendument validés.
+
+- Nouveau test : quiche mémorisée 160 g / 320 kcal, note générée UI 25, protéines 0, fibres inconnues et photo factice. Export du fichier unique, lecture validée, restauration deux fois, une seule entrée, note exacte et valeurs préservées, fiche personnelle à 200 kcal/100 g. Réexport structurellement identique. Un marqueur synthétique de credential chiffré n’est pas exporté.
+- Nouveau test de limite photo : neuf images factices de près de 400 000 caractères acceptées, dixième sauvegarde refusée sans toucher au journal existant ; suppression d’une entrée puis nouvel ajout réussi. Limite native inchangée à 4 000 000 caractères. Ce constat n’a déclenché aucun APK.
+- Nouveau test d’import : archives source et destination valides séparément, mais fusion dépassant la limite photo ; restauration refusée, journal et photos de destination strictement inchangés.
+- Tests préexistants réussis : archive complète, conflits favorisant les données locales, import répété sans doublons, exclusion des secrets, rollback en cas d’échec, rejet d’un document invalide ; ancien profil/journal et pesées synthétiques préservés ; parsing IA simulé, inconnues, signature de canal et limites de lecture.
+- Suite DOM complète revérifiée sous Europe/Zurich : **72/72 réussis**, aucun TODO ni échec. Les deux parcours de navigateur et le runner JVM sont conservés pour reproduction.
+
+### Reproduire sans téléphone ni API payante
+
+- DOM : `NODE_PATH=<dépendances>/node_modules TZ=Europe/Zurich node --test tests/profile-ui.test.cjs` ; jsdom 26.1.0.
+- JVM : `python3 tools/test_core_jvm.py` ; Java 17+ requis. Le runner télécharge uniquement des dépendances Maven publiques versionnées, vérifie leurs SHA-256, compile les sources du cœur puis exécute les tests. Option `--cache <dossier>` pour réutiliser les jars. Aucune clé API.
+- Navigateur : rendre disponibles Playwright 1.62.1 et @sparticuz/chromium 158.0.1 via NODE_PATH, puis `node tests/mobile-offline.cjs`. Captures facultatives via `NC_SCREENSHOTS=<dossier temporaire>`. Les données et réponses du pont sont synthétiques ; les assertions interdisent les appels IA et les requêtes de page.
+
+### État final et limites de livraison
+
+PR #21 relue : ouverte, brouillon, tête toujours `f4a87baca396a00f7f33b2add72bbb3767e81216`. Canal ui-stable toujours UI 25, tête `b958ea61cfd7e098033fd30b85075fabc3460ae0` ; SHA-256 et signature ECDSA revérifiés. Aucune modification du produit au troisième passage : uniquement tests, runners et état partagé. `git diff --check` réussi.
+
+**Proposition : candidat UI 26, utilisable avec le contrat de l’APK 1.0.2, sans nouvel APK.** Le candidat reste non signé, non fusionné et non diffusé. La provenance par aliment qui n’a pas été sauvegardée reste inconnue ; le vrai champ durable et sa migration d’archive attendent une future évolution native regroupée.
+
+Aucun test sur appareil réel, émulateur Android, installation APK, vrai sélecteur de fichier ou Drive. Aucune vraie photo ni vraie donnée de santé ni credential conservé.
+
+L’ancienne note `/agent_notes/nutritioncoach-stable-release.md`, Dot Cloud, Brain, Activity et l’envoi de DM ChatGPT ne sont toujours pas accessibles. Une recherche complémentaire de capacités Activity/Brain/messagerie n’a renvoyé aucun outil adapté. Ne pas prétendre avoir actualisé Activity ni envoyé le bilan au DM `6b1042af8da483ebbca916f8881d8fe0` ; bilan final dans la conversation d’exécution faute de canal de livraison disponible. Ce document et PROJECT_STATE.md sont le point de reprise partagé vérifiable.
+
+Lot terminé après le troisième passage. La tâche `Automation_268f0b64ca508191b0c1c7fb9f73103d` est désactivée ; clôture confirmée par le service Automations le 2026-12-09. Aucune cadence hebdomadaire ni nouvelle automation. Reprendre seulement sur instruction de Fréd.

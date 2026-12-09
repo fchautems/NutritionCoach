@@ -79,6 +79,64 @@ public class FullBackupTest {
         assertEquals(before,local.day("2026-12-08"));
     }
 
+    @Test public void rememberedQuicheNoteZerosAndUnknownsSurviveFullArchiveAndRepeatedRestore() throws Exception {
+        Store source = new Store(), photos = new Store(), target = new Store(), targetPhotos = new Store();
+        String note = "Mes aliments : 160 g, portion mémorisée · ≈ 200 kcal / 100 g. Origine des valeurs non enregistrée.";
+        JSONObject food = row("Quiche aux épinards",160,320).put("categorie","plats").put("proteines",0);
+        JSONObject meal = new JSONObject().put("aliments",new JSONArray().put(food)).put("note",note);
+        assertTrue(new PersonalCatalogue(source.prefs).remember(meal));
+        assertTrue(new PhotoMealStore(photos.prefs).save("","2026-12-08","19:00","Quiche synthétique",PHOTO,meal));
+        source.data.put("openai_key_encrypted_v1","synthetic-credential-must-not-export");
+        byte[] bytes = new FullBackup(source.prefs,photos.prefs).export(TODAY);
+        assertFalse(new String(bytes,StandardCharsets.UTF_8).contains("synthetic-credential"));
+        JSONObject snapshot = FullBackup.read(new ByteArrayInputStream(bytes),TODAY);
+        FullBackup importer = new FullBackup(target.prefs,targetPhotos.prefs);
+        assertTrue(importer.restore(snapshot,TODAY));
+        assertTrue(importer.restore(snapshot,TODAY));
+        JSONArray restored = new JSONArray(new PhotoMealStore(targetPhotos.prefs).day("2026-12-08"));
+        assertEquals(1,restored.length());
+        JSONObject nutrition = restored.getJSONObject(0).getJSONObject("nutrition");
+        assertEquals(note,nutrition.getString("note"));
+        JSONObject item = nutrition.getJSONArray("aliments").getJSONObject(0);
+        assertEquals(160,item.getInt("grammes")); assertEquals(320,item.getInt("kcal"));
+        assertEquals(0,item.getInt("proteines")); assertTrue(item.isNull("fibres"));
+        JSONObject remembered = new PersonalCatalogue(target.prefs).read().getJSONObject("quiche aux epinards");
+        assertEquals(200,remembered.getJSONObject("per100g").getInt("kcal"));
+        assertEquals(0,remembered.getJSONObject("per100g").getInt("proteines"));
+        assertTrue(remembered.getJSONObject("per100g").isNull("fibres"));
+        JSONObject reexport = FullBackup.read(new ByteArrayInputStream(
+                new FullBackup(target.prefs,targetPhotos.prefs).export(TODAY)),TODAY);
+        assertTrue(snapshot.similar(reexport));
+    }
+
+    @Test public void photoJournalLimitRejectsOnlyTheNewSaveAndDeletionFreesRoom() throws Exception {
+        Store photos = new Store();
+        PhotoMealStore store = new PhotoMealStore(photos.prefs);
+        String large = PHOTO.substring(0,PHOTO.indexOf(',')+1) + "Y".repeat(399976);
+        for (int i=0;i<9;i++) assertTrue(store.save("","2026-12-08","19:00","Synthétique "+i,large));
+        String before = store.day("2026-12-08");
+        assertFalse(store.save("","2026-12-08","19:01","Dépassement synthétique",large));
+        assertEquals(before,store.day("2026-12-08"));
+        assertTrue(store.remove(new JSONArray(before).getJSONObject(0).getString("id")));
+        assertTrue(store.save("","2026-12-08","19:02","Place libérée",large));
+        assertEquals(9,new JSONArray(store.day("2026-12-08")).length());
+    }
+
+    @Test public void archiveMergeOverPhotoLimitPreservesAllExistingData() throws Exception {
+        Store source = new Store(), photos = new Store(), target = new Store(), targetPhotos = new Store();
+        String large = PHOTO.substring(0,PHOTO.indexOf(',')+1) + "Y".repeat(399976);
+        for (int i=0;i<5;i++) {
+            assertTrue(new PhotoMealStore(photos.prefs).save("","2026-12-08","19:00","Import synthétique",large));
+            assertTrue(new PhotoMealStore(targetPhotos.prefs).save("","2026-12-08","19:00","Local synthétique",large));
+        }
+        assertTrue(new JournalStore(target.prefs).addEntry("2026-12-08","dinner","À garder","200"));
+        JSONObject snapshot = FullBackup.read(new ByteArrayInputStream(
+                new FullBackup(source.prefs,photos.prefs).export(TODAY)),TODAY);
+        Map<String,Object> beforeJournal = new HashMap<>(target.data), beforePhotos = new HashMap<>(targetPhotos.data);
+        assertFalse(new FullBackup(target.prefs,targetPhotos.prefs).restore(snapshot,TODAY));
+        assertEquals(beforeJournal,target.data); assertEquals(beforePhotos,targetPhotos.data);
+    }
+
     private static JSONObject row(String name, int grams, int kcal) throws Exception {
         JSONObject item = new JSONObject().put("aliment",name).put("categorie","proteines");
         for (String key : MealNutrition.AMOUNTS) item.put(key,JSONObject.NULL);

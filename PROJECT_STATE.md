@@ -1,6 +1,6 @@
 # Reprise prioritaire — lot nocturne du 8–9 décembre 2026
 
-État vérifié le 2026-12-09, passage 2/3 terminé. Le corps historique ci-dessous est ancien et ne doit pas servir de base de livraison.
+État vérifié le 2026-12-09, passage 3/3 terminé ; lot clos. Le corps historique ci-dessous est ancien et ne doit pas servir de base de livraison.
 
 - Base : PR Android #21 ouverte, brouillon, `feat/galerie-photo-native`, commit `f4a87baca396a00f7f33b2add72bbb3767e81216`. Version native déclarée : 1.0.2, code 20.
 - Canal courant : `ui-stable`, UI 25, protocole 2, tête `b958ea61cfd7e098033fd30b85075fabc3460ae0`. SHA-256 HTML et signature ECDSA vérifiés avec la clé publique Android ; HTML identique à la PR. Ne pas reprendre `ui-channel`.
@@ -9,7 +9,10 @@
 - Défauts confirmés : libellé de base perdu à la relecture JSON (quiche mémorisée et photo) ; note ancienne « 160 g, portion mémorisée » encore présente après correction à 80 g. Zéro protéines et fibres inconnues conservés séparément après sauvegarde/réouverture/correction.
 - Reprise détaillée et limites : `docs/NIGHT_BATCH_2026-12-08.md`.
 - Changements vérifiés : note conservée affichée seulement pour un aliment unique et des quantités compatibles ; note globale/contradictoire non attribuée ; aucun poids mesuré ni source photo/OSAV déduit. Les notes libres restent intactes. Les trois TODO du passage 1 sont maintenant des tests ordinaires réussis.
-- Prochaine action (passage 3) : parcours mobile, journal, catalogue mémorisé et sauvegarde unique ; bilan privé unique puis arrêter le lot. Aucune fusion, publication stable, livraison APK, ni cadence hebdomadaire.
+- Passage 3 : 72/72 tests DOM, 26/26 tests JVM du cœur (SharedPreferences simulées), parcours Chromium 158 aux formats 360×800 et 412×915, ainsi qu’en hauteur réduite à 460 px. Relecture par UI 25, journal historique et par repas, catalogue personnel, garde-fou de sauvegarde et JSON unique vérifiés. Trois nouveaux tests JVM couvrent note/0/null et archive idempotente, limite photo sans perte, refus de fusion d’archive trop volumineuse sans écrasement.
+- Limites : aucun appareil réel, émulateur Android, APK, sélecteur natif de fichier ni Drive testé. Activity/Brain/Dot Cloud/DM non disponibles ; le point de reprise GitHub est à jour. Aucun poids réel, photo réelle ou credential sauvegardé.
+- Proposition : candidat d’interface UI 26 sur APK stable 1.0.2, sans nouvel APK. Non signé et non diffusé. Un vrai champ durable par aliment reste à regrouper avec une future évolution native.
+- Prochaine action : revue du candidat seulement à la demande de Fréd. Lot arrêté après ce troisième passage ; aucune fusion, publication stable, livraison APK, ni cadence hebdomadaire.
 
 ---
 
