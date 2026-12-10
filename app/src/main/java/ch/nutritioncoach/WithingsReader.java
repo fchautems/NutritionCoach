@@ -33,11 +33,38 @@ final class WithingsReader {
     static void read(Context context, boolean history, Executor executor,
                      Consumer<JSONArray> success, Consumer<String> failure) {
         HealthConnectManager manager = context.getSystemService(HealthConnectManager.class);
+        readPage(manager, timeRange(history), null, new JSONArray(), executor, success, failure);
+    }
+
+    private static TimeInstantRangeFilter timeRange(boolean history) {
         Instant now = Instant.now();
         Instant start = history ? Instant.EPOCH : now.minus(30, ChronoUnit.DAYS);
-        TimeInstantRangeFilter range = new TimeInstantRangeFilter.Builder()
-                .setStartTime(start).setEndTime(now).build();
-        readPage(manager, range, null, new JSONArray(), executor, success, failure);
+        return new TimeInstantRangeFilter.Builder().setStartTime(start).setEndTime(now).build();
+    }
+
+    // Check whether Health Connect has any weight data without importing or exposing a value.
+    static void checkAnyWeight(Context context, boolean history, Executor executor,
+                               Consumer<Boolean> success, Runnable failure) {
+        HealthConnectManager manager = context.getSystemService(HealthConnectManager.class);
+        if (manager == null) {
+            failure.run();
+            return;
+        }
+        try {
+            manager.readRecords(new ReadRecordsRequestUsingFilters.Builder<>(WeightRecord.class)
+                    .setTimeRangeFilter(timeRange(history)).setPageSize(1).build(),
+                    executor, new OutcomeReceiver<ReadRecordsResponse<WeightRecord>, HealthConnectException>() {
+                        @Override public void onResult(ReadRecordsResponse<WeightRecord> response) {
+                            success.accept(!response.getRecords().isEmpty());
+                        }
+
+                        @Override public void onError(HealthConnectException error) {
+                            failure.run();
+                        }
+                    });
+        } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
+            failure.run();
+        }
     }
 
     private static void readPage(HealthConnectManager manager, TimeInstantRangeFilter range,

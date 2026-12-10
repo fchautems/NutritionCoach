@@ -375,7 +375,7 @@ test('distingue le résultat de la lecture Withings de l’historique enregistr�
 
     data.withingsStatus = 'empty';
     notify();
-    assert.match(app.text('withings-diagnostic-result'), /Aucune pesée reçue de Withings/);
+    assert.match(app.text('withings-diagnostic-result'), /Aucune pesée Withings trouvée/);
     assert.equal(app.text('withings-diagnostic-history'), history);
 
     app.click('withings-diagnostic-retry');
@@ -1880,4 +1880,27 @@ test('explique la limite de lecture des pesées sans effacer une pesée déjà e
     notify();
     assert.match(app.text('withings-diagnostic-result'), /30 derniers jours/);
     assert.match(app.text('withings-diagnostic-history'), /1 pesée enregistrée/);
+});
+
+test('un refus Fit ne devient pas une absence de données dans le message global', t => {
+    const app = openApp(t, {readSteps: (_day, _interactive, reply) => reply({
+        status: 'done', total: 1500, fit: null, nolatr: null,
+        fitStatus: 'denied', nolatrStatus: 'empty', totalStatus: 'done'
+    })});
+    assert.equal(app.text('fit-steps'), 'Lecture impossible');
+    assert.doesNotMatch(app.text('steps-status'), /pas sous le nom/);
+});
+
+test('distingue une source de poids non reconnue et un Santé Connect sans pesée', t => {
+    const data = {...structuredClone(oldState), withingsStatus: 'idle', withingsHistory: false};
+    let notify;
+    const app = openApp(t, {data, withings: true, readWithings: callback => { notify = callback; }});
+    app.click('settings-button');
+    app.click('withings-diagnostic');
+    data.withingsStatus = 'no-weight';
+    notify();
+    assert.match(app.text('withings-diagnostic-result'), /aucune pesée accessible/);
+    data.withingsStatus = 'unmatched-weight';
+    notify();
+    assert.match(app.text('withings-diagnostic-result'), /contient du poids.*Aucun autre poids n’a été importé/);
 });

@@ -250,6 +250,14 @@ public final class MainActivity extends Activity {
         withingsHistoryUsed = history;
         WithingsReader.read(this, history, getMainExecutor(), records -> {
             if (isDestroyed()) return;
+            if (records.length() == 0) {
+                WithingsReader.checkAnyWeight(this, history, getMainExecutor(), any -> {
+                    if (!isDestroyed()) setWithingsStatus(any ? "unmatched-weight" : "no-weight");
+                }, () -> {
+                    if (!isDestroyed()) setWithingsStatus("empty");
+                });
+                return;
+            }
             worker.execute(() -> {
                 int added;
                 try {
@@ -262,7 +270,7 @@ public final class MainActivity extends Activity {
                     if (isDestroyed()) return;
                     withingsAdded = Math.max(0, count);
                     withingsReadCount = records.length();
-                    setWithingsStatus(count < 0 ? "error" : records.length() == 0 ? "empty" : "done");
+                    setWithingsStatus(count < 0 ? "error" : "done");
                 });
             });
         }, result -> {

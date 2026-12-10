@@ -57,11 +57,9 @@ final class StepsReader {
             manager.aggregate(request.build(), executor, new OutcomeReceiver<
                     AggregateRecordsResponse<Long>, HealthConnectException>() {
                 @Override public void onResult(AggregateRecordsResponse<Long> response) {
-                    // An empty result must stay distinct from a reported count of zero.
-                    Long count = response.get(StepsRecord.STEPS_COUNT_TOTAL);
-                    success.accept(count == null || (source != null
-                            && response.getDataOrigins(StepsRecord.STEPS_COUNT_TOTAL).isEmpty())
-                            ? null : count);
+                    // The request already filters by source. Android may omit provenance
+                    // even for a valid aggregate; preserve both that count and an explicit zero.
+                    success.accept(response.get(StepsRecord.STEPS_COUNT_TOTAL));
                 }
 
                 @Override public void onError(HealthConnectException error) {

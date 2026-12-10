@@ -1306,7 +1306,7 @@ function showSteps(event) {
         byId('steps-total-row').hidden = !Number.isFinite(total);
         byId('steps-total').textContent = Number.isFinite(total) ? label(total) : '';
     }
-    const hint = status === 'done' && Number.isFinite(total) && fit == null && nolatr == null
+    const hint = status === 'done' && Number.isFinite(total) && fitStatus === 'empty' && nolatrStatus === 'empty'
         ? 'Santé Connect a reçu des pas, mais pas sous le nom de Google Fit ou de NOLATR.'
         : status === 'done' && (totalStatus === 'error' || totalStatus === 'denied')
         ? 'Le total Santé Connect n’a pas pu être lu.' : '';
@@ -4182,10 +4182,13 @@ document.querySelectorAll('.close').forEach(button => {
     button.addEventListener('click', () => button.closest('dialog').close());
 });
 function renderWithingsDiagnostic(info) {
+    const period = info.history === false ? ' dans les 30 derniers jours' : '';
     const messages = {
         reading: 'Vérification des pesées Withings en cours…',
         denied: 'Santé Connect a refusé la lecture du poids pour NutritionCoach.',
-        empty: 'Aucune pesée reçue de Withings' + (info.history === false ? ' dans les 30 derniers jours' : '') + '. Vérifie que Withings est autorisé à écrire le poids dans Santé Connect.',
+        empty: 'Aucune pesée Withings trouvée' + period + '. Impossible de vérifier si une autre source a transmis du poids.',
+        'no-weight': 'Santé Connect ne contient aucune pesée accessible' + period + '. Rien à importer depuis Withings.',
+        'unmatched-weight': 'Santé Connect contient du poids, mais aucune pesée Withings exploitable' + period + '. Aucun autre poids n’a été importé.',
         done: info.added ? formatted(info.added) + (info.added === 1 ? ' nouvelle pesée ajoutée.' : ' nouvelles pesées ajoutées.')
             : 'Santé Connect a renvoyé des pesées Withings. Aucune nouvelle pesée ajoutée.',
         error: 'La lecture ou l’enregistrement des pesées a échoué.'
@@ -4227,6 +4230,8 @@ function updateWithingsStatus() {
         empty: 'Aucune pesée Withings accessible. Dans Withings, active l’export du poids vers Health Connect.',
         done: info.added ? info.added + (info.added === 1 ? ' nouvelle pesée importée.' : ' nouvelles pesées importées.')
             : 'Aucune nouvelle pesée Withings trouvée dans Health Connect.',
+        'no-weight': 'Aucune pesée dans Santé Connect.',
+        'unmatched-weight': 'Aucune pesée Withings exploitable dans Santé Connect.',
         error: 'L’import a échoué. Réessaie après avoir ouvert Health Connect.'
     };
     message('withings-status', messages[info.status] || '');
