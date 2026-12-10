@@ -20,34 +20,48 @@ final class StepsReader {
     private static final String NOLATR = "com.nolatr.ring";
 
     interface Result {
-        void accept(Long fit, Long nolatr);
+        void accept(Long fit, Long nolatr, Long total, String fitStatus, String nolatrStatus, String totalStatus);
     }
 
     static void read(HealthConnectManager manager, LocalDate day, Executor executor,
-                     Result success, Consumer<String> failure) {
+                     Result success) {
         ZoneId zone = ZoneId.systemDefault();
         TimeInstantRangeFilter range = new TimeInstantRangeFilter.Builder()
                 .setStartTime(day.atStartOfDay(zone).toInstant())
                 .setEndTime(day.plusDays(1).atStartOfDay(zone).toInstant()).build();
-        aggregate(manager, range, FIT, executor,
-                fit -> aggregate(manager, range, NOLATR, executor,
-                        nolatr -> success.accept(fit, nolatr), failure), failure);
+        readSource(manager, range, FIT, executor, (fit, fitStatus) ->
+                readSource(manager, range, NOLATR, executor, (nolatr, nolatrStatus) ->
+                        readSource(manager, range, null, executor, (total, totalStatus) ->
+                                success.accept(fit, nolatr, total, fitStatus, nolatrStatus, totalStatus))));
+    }
+
+    private interface SourceResult {
+        void accept(Long value, String status);
+    }
+
+    private static void readSource(HealthConnectManager manager, TimeInstantRangeFilter range,
+                                   String source, Executor executor, SourceResult callback) {
+        aggregate(manager, range, source, executor,
+                value -> callback.accept(value, value == null ? "empty" : "done"),
+                status -> callback.accept(null, status));
     }
 
     private static void aggregate(HealthConnectManager manager, TimeInstantRangeFilter range,
                                   String source, Executor executor, Consumer<Long> success,
                                   Consumer<String> failure) {
         try {
-            AggregateRecordsRequest<Long> request = new AggregateRecordsRequest.Builder<Long>(range)
-                    .addAggregationType(StepsRecord.STEPS_COUNT_TOTAL)
-                    .addDataOriginsFilter(new DataOrigin.Builder().setPackageName(source).build())
-                    .build();
-            manager.aggregate(request, executor, new OutcomeReceiver<
+            AggregateRecordsRequest.Builder<Long> request = new AggregateRecordsRequest.Builder<Long>(range)
+                    .addAggregationType(StepsRecord.STEPS_COUNT_TOTAL);
+            // The unfiltered aggregate uses Android's source priorities and avoids counting overlaps twice.
+            if (source != null) request.addDataOriginsFilter(new DataOrigin.Builder().setPackageName(source).build());
+            manager.aggregate(request.build(), executor, new OutcomeReceiver<
                     AggregateRecordsResponse<Long>, HealthConnectException>() {
                 @Override public void onResult(AggregateRecordsResponse<Long> response) {
                     // An empty result must stay distinct from a reported count of zero.
-                    success.accept(response.getDataOrigins(StepsRecord.STEPS_COUNT_TOTAL).isEmpty()
-                            ? null : response.get(StepsRecord.STEPS_COUNT_TOTAL));
+                    Long count = response.get(StepsRecord.STEPS_COUNT_TOTAL);
+                    success.accept(count == null || (source != null
+                            && response.getDataOrigins(StepsRecord.STEPS_COUNT_TOTAL).isEmpty())
+                            ? null : count);
                 }
 
                 @Override public void onError(HealthConnectException error) {

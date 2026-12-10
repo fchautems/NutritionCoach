@@ -568,6 +568,7 @@ button.shutter svg { width:2rem; height:2rem; }
             <h2 id="steps-title">Pas</h2>
             <p id="steps-status" class="hint" role="status" hidden></p>
             <div id="steps-counts" aria-live="polite" hidden>
+                <p id="steps-total-row" hidden>Total Santé Connect · <strong id="steps-total"></strong></p>
                 <p>Google Fit · <strong id="fit-steps"></strong></p>
                 <p>NOLATR · <strong id="nolatr-steps"></strong></p>
             </div>
@@ -1286,7 +1287,7 @@ function refreshSteps(interactive = false) {
 }
 
 function showSteps(event) {
-    const {day, status, fit, nolatr} = event.detail;
+    const {day, status, fit, nolatr, total, fitStatus, nolatrStatus, totalStatus} = event.detail;
     if (screen !== 'today' || day !== dateKey(date)) return;
     const messages = {
         denied: 'Autorise la lecture des pas dans Santé Connect.',
@@ -1296,11 +1297,20 @@ function showSteps(event) {
     };
     byId('steps-counts').hidden = status !== 'done';
     if (status === 'done') {
-        const label = count => count === null ? 'Aucun pas transmis' : formatted(count) + ' pas';
-        byId('fit-steps').textContent = label(fit);
-        byId('nolatr-steps').textContent = label(nolatr);
+        const label = (count, sourceStatus) => {
+            if (sourceStatus === 'error' || sourceStatus === 'denied') return 'Lecture impossible';
+            return Number.isFinite(count) ? formatted(count) + ' pas' : 'Aucun pas transmis';
+        };
+        byId('fit-steps').textContent = label(fit, fitStatus);
+        byId('nolatr-steps').textContent = label(nolatr, nolatrStatus);
+        byId('steps-total-row').hidden = !Number.isFinite(total);
+        byId('steps-total').textContent = Number.isFinite(total) ? label(total) : '';
     }
-    message('steps-status', messages[status] || '');
+    const hint = status === 'done' && Number.isFinite(total) && fit == null && nolatr == null
+        ? 'Santé Connect a reçu des pas, mais pas sous le nom de Google Fit ou de NOLATR.'
+        : status === 'done' && (totalStatus === 'error' || totalStatus === 'denied')
+        ? 'Le total Santé Connect n’a pas pu être lu.' : '';
+    message('steps-status', messages[status] || hint);
     const button = byId('steps-refresh');
     button.hidden = status === 'unavailable' || status === 'out-of-range';
     button.textContent = status === 'denied' ? 'Autoriser la lecture' : 'Actualiser';
@@ -1330,6 +1340,8 @@ const amounts = {
     satures: ['Dont saturés', 'g', 5000], sel: ['Sel', 'g', 100]
 };
 const macroNames = ['proteines', 'glucides', 'lipides', 'fibres'];
+// Only facts known for this calculation, never inferred from a food's name.
+const nutritionBasis = new WeakMap();
 const formatNutrition = new Intl.NumberFormat('fr-CH', {maximumFractionDigits: 1});
 let analysisSerial = 0, pendingAnalysis = null, photoOnlyAnalysis = false, draftNutrition = null, editorIndex = -1;
 let analysisTimer = null, draftAutoUsed = false, draftFromCatalogue = false, savedPhotoRows = [];
@@ -1407,6 +1419,13 @@ function drawNutrition() {
             if (Number.isFinite(item.kcal)) bits.push('≈ ' + formatNutrition.format(item.kcal) + ' kcal');
             values.textContent = bits.join(' · ') || 'Valeurs inconnues';
             main.append(name, values);
+            const basis = nutritionBasis.get(item);
+            if (basis) {
+                const source = document.createElement('small');
+                source.className = 'nutrition-basis';
+                source.textContent = basis;
+                main.append(source);
+            }
             row.append(main);
             if (nutritionSupported) {
                 const edit = document.createElement('button');
@@ -2717,7 +2736,7 @@ const portionUnits = [
     ['assiette','assiettes'],['tasse','tasses'],['cuillère','cuillères'],['portion','portions'],
     ['pot','pots'],['biscuit','biscuits'],['morceau','morceaux'],['scoop','scoops']
 ];
-const PORTION_PROMPT = 'Pour chaque aliment, indique un repère plausible dans le nom : Pizza (1/4 de pizza), Pain (2 tranches), Soupe (1 bol). Ne devine pas le plat entier s’il est invisible. Grammes et nutriments doivent décrire la même portion consommée. Respecte les quantités explicites ; omets le repère en cas de doute.';
+const PORTION_PROMPT = 'Pour chaque aliment, ajoute un repère plausible au nom : Pizza (1/4 de pizza), Pain (2 tranches), Soupe (1 bol). Grammes et nutriments doivent décrire la même portion. N’invente ni repère ni source. Dans la note, distingue portion type, repère visible et quantité donnée.';
 function parsePortionName(label) {
     if (typeof label !== 'string') return null;
     const m = label.trim().match(/^(.+?)\s*\((\d+(?:[.,]\d+)?(?:\/[2-9]|\/1[02]|\/16)?|[¼½¾⅛⅜⅝⅞])\s+([^()]{1,45})\)$/u);
@@ -3094,9 +3113,24 @@ function refreshFoodEditConfirm(busy) {
     byId('food-edit-confirm').textContent = estimates ? 'Estimer et valider' : 'Valider';
 }
 function commitFoodEdit(result, estimated = false) {
+    if (draftFromCatalogue) draftNutrition.note = '';
     draftFromCatalogue = false;
     stopAnalysisTimer();
     if (!draftNutrition) draftNutrition = {aliments: [], note: ''};
+    const base = selectedCatalogueFood;
+    if (estimated) {
+        nutritionBasis.set(result,'Estimé par l’IA pour cet aliment');
+    } else if (base) {
+        const label = base.personal ? 'Mes aliments' : 'Catalogue suisse';
+        const per100 = base.values[0];
+        const kcal = result.kcal;
+        if (Number.isFinite(per100) && Number.isFinite(kcal) && Number.isFinite(result.grammes)
+            && Math.abs(kcal - per100*result.grammes/100) < .01) {
+            nutritionBasis.set(result,label + ' · ≈ ' + formatNutrition.format(per100) + ' kcal / 100 g');
+        } else {
+            nutritionBasis.set(result,label + ' · ' + (editorTouched.has('kcal') ? 'calories modifiées' : 'calories non renseignées'));
+        }
+    }
     if (editorIndex < 0 && draftNutrition.aliments.length < 16) draftNutrition.aliments.push(result);
     else if (editorIndex >= 0 && draftNutrition.aliments[editorIndex] === editorOriginal)
         draftNutrition.aliments[editorIndex] = result;
@@ -3410,8 +3444,14 @@ function useRememberedFood(text) {
         row[key] = value !== null && value <= amounts[key][2] ? Math.round(value * 1000) / 1000 : null;
     });
     byId('draft-note').value = food.label + part.suffix;
+    const per100 = food.values[0];
+    const amountBasis = part.grams === null ? 'portion mémorisée' : 'poids saisi';
+    // The weight reference and energy density are known, but older cards do not retain their original recipe/source.
+    const weight = formatNutrition.format(grams) + ' g, ' + amountBasis;
+    const energy = Number.isFinite(per100) ? '≈ ' + formatNutrition.format(per100) + ' kcal / 100 g' : 'calories inconnues';
+    nutritionBasis.set(row, energy + ' · ' + amountBasis);
     draftFromCatalogue = true;
-    draftNutrition = {aliments:[row], note:'Valeurs mémorisées · à vérifier.'};
+    draftNutrition = {aliments:[row], note:'Mes aliments : ' + weight + ' · ' + energy + '. Origine des valeurs non enregistrée.'};
     message('draft-analysis-status','Mes aliments · aucun appel à l’IA');
     drawNutrition();
     updateDraft();
@@ -3480,6 +3520,11 @@ window.addEventListener('nutrition-analysis', ({detail}) => {
     }
     const rows = foods.map(row => ({...row, aliment:canonicalFoodName(row.aliment), categorie: row.categorie || 'autres'}));
     const individualFondue = useIndividualFonduePortion(rows, photoOnlyAnalysis);
+    for (const row of rows) {
+        const info = draftPic ? 'Estimation IA d’après la photo' : 'Estimation IA d’après ta description';
+        nutritionBasis.set(row, individualFondue && /^fondue (?:au fromage|moitie moitie)/.test(searchKey(foodIdentity(row.aliment)))
+            ? 'Portion de référence du catalogue, pas une mesure' : info);
+    }
     const note = individualFondue
         ? 'Fondue : repère du catalogue de ' + shortFoods.get(1475).portion
             + ' g de fondue préparée pour une personne, modifiable. Le pain reste compté à part.'
@@ -4140,7 +4185,7 @@ function renderWithingsDiagnostic(info) {
     const messages = {
         reading: 'Vérification des pesées Withings en cours…',
         denied: 'Santé Connect a refusé la lecture du poids pour NutritionCoach.',
-        empty: 'Aucune pesée Withings lisible lors de cette vérification.',
+        empty: 'Aucune pesée reçue de Withings' + (info.history === false ? ' dans les 30 derniers jours' : '') + '. Vérifie que Withings est autorisé à écrire le poids dans Santé Connect.',
         done: info.added ? formatted(info.added) + (info.added === 1 ? ' nouvelle pesée ajoutée.' : ' nouvelles pesées ajoutées.')
             : 'Santé Connect a renvoyé des pesées Withings. Aucune nouvelle pesée ajoutée.',
         error: 'La lecture ou l’enregistrement des pesées a échoué.'

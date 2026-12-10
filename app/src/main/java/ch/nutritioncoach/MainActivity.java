@@ -80,6 +80,8 @@ public final class MainActivity extends Activity {
     private volatile boolean withingsSupported;
     private volatile String withingsStatus = "idle";
     private volatile int withingsAdded;
+    private volatile int withingsReadCount;
+    private volatile boolean withingsHistoryUsed;
     private boolean requestingWithings;
     private boolean mealAnalysisBusy;
     private LocalDate stepsPermissionDay;
@@ -239,8 +241,13 @@ public final class MainActivity extends Activity {
         }
 
         withingsAdded = 0;
+        withingsReadCount = 0;
         setWithingsStatus("reading");
-        boolean history = checkSelfPermission(WithingsReader.HISTORY) == PackageManager.PERMISSION_GRANTED;
+        readWithings(checkSelfPermission(WithingsReader.HISTORY) == PackageManager.PERMISSION_GRANTED);
+    }
+
+    private void readWithings(boolean history) {
+        withingsHistoryUsed = history;
         WithingsReader.read(this, history, getMainExecutor(), records -> {
             if (isDestroyed()) return;
             worker.execute(() -> {
@@ -254,11 +261,14 @@ public final class MainActivity extends Activity {
                 ui.post(() -> {
                     if (isDestroyed()) return;
                     withingsAdded = Math.max(0, count);
+                    withingsReadCount = records.length();
                     setWithingsStatus(count < 0 ? "error" : records.length() == 0 ? "empty" : "done");
                 });
             });
         }, result -> {
-            if (!isDestroyed()) setWithingsStatus(result);
+            if (isDestroyed()) return;
+            if (history && "denied".equals(result) && hasWeightPermission()) readWithings(false);
+            else setWithingsStatus(result);
         });
     }
 
@@ -631,12 +641,15 @@ public final class MainActivity extends Activity {
         }
 
         StepsReader.read(getSystemService(HealthConnectManager.class), day, getMainExecutor(),
-                (fit, nolatr) -> {
+                (fit, nolatr, total, fitStatus, nolatrStatus, totalStatus) -> {
                     if (isDestroyed() || readId != stepsReadId) return;
-                    if (hasStepsPermission()) publishSteps(day, "done", fit, nolatr);
-                    else publishSteps(day, "denied", null, null);
-                }, result -> {
-                    if (!isDestroyed() && readId == stepsReadId) publishSteps(day, result, null, null);
+                    if (!hasStepsPermission()) {
+                        publishSteps(day, "denied", null, null);
+                        return;
+                    }
+                    String result = "denied".equals(totalStatus) && "denied".equals(fitStatus)
+                            && "denied".equals(nolatrStatus) ? "denied" : "done";
+                    publishSteps(day, result, fit, nolatr, total, fitStatus, nolatrStatus, totalStatus);
                 });
     }
 
@@ -645,9 +658,17 @@ public final class MainActivity extends Activity {
     }
 
     private void publishSteps(LocalDate day, String result, Long fit, Long nolatr) {
+        publishSteps(day, result, fit, nolatr, null, "", "", "");
+    }
+
+    private void publishSteps(LocalDate day, String result, Long fit, Long nolatr, Long total,
+                              String fitStatus, String nolatrStatus, String totalStatus) {
         String payload = "{\"day\":" + JSONObject.quote(day.toString())
                 + ",\"status\":" + JSONObject.quote(result)
-                + ",\"fit\":" + fit + ",\"nolatr\":" + nolatr + "}";
+                + ",\"fit\":" + fit + ",\"nolatr\":" + nolatr + ",\"total\":" + total
+                + ",\"fitStatus\":" + JSONObject.quote(fitStatus)
+                + ",\"nolatrStatus\":" + JSONObject.quote(nolatrStatus)
+                + ",\"totalStatus\":" + JSONObject.quote(totalStatus) + "}";
         web.evaluateJavascript("window.dispatchEvent(new CustomEvent('nutrition-steps', {detail:"
                 + payload + "}))", null);
     }
@@ -801,7 +822,8 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public String withingsInfo() {
             return "{\"available\":" + withingsSupported + ",\"status\":" + JSONObject.quote(withingsStatus)
-                    + ",\"added\":" + withingsAdded + "}";
+                    + ",\"added\":" + withingsAdded + ",\"readCount\":" + withingsReadCount
+                    + ",\"history\":" + withingsHistoryUsed + "}";
         }
 
         @JavascriptInterface public void importWithings() {

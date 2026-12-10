@@ -75,7 +75,7 @@ function openApp(t, {data = structuredClone(oldState), detailed = true, day = to
             }
             if (withings) {
                 window.NutritionHost.withingsInfo = () => JSON.stringify({
-                    available: true, status: data.withingsStatus || 'idle', added: data.withingsAdded ?? 1
+                    available: true, status: data.withingsStatus || 'idle', added: data.withingsAdded ?? 1, history: data.withingsHistory
                 });
                 window.NutritionHost.importWithings = () => {
                     const notify = () => window.dispatchEvent(new window.Event('nutrition-withings'));
@@ -375,7 +375,7 @@ test('distingue le résultat de la lecture Withings de l’historique enregistr�
 
     data.withingsStatus = 'empty';
     notify();
-    assert.match(app.text('withings-diagnostic-result'), /Aucune pesée Withings lisible/);
+    assert.match(app.text('withings-diagnostic-result'), /Aucune pesée reçue de Withings/);
     assert.equal(app.text('withings-diagnostic-history'), history);
 
     app.click('withings-diagnostic-retry');
@@ -1847,4 +1847,37 @@ test('une correction manuelle du poids retire la fraction estimée plutôt que d
     assert.equal(r.aliment,'Soupe');
     assert.equal(r.kcal,150);
     assert.equal(calls.length,1);
+});
+
+test('affiche les pas Android non attribués sans les imputer à Google Fit ou NOLATR', t => {
+    const app = openApp(t, {readSteps: (_day, _interactive, reply) => reply({
+        status: 'done', fit: null, nolatr: null, total: 4321, fitStatus: 'empty', nolatrStatus: 'empty'
+    })});
+    assert.equal(app.visible('steps-total-row'), true);
+    assert.match(app.text('steps-total'), /^4\s321 pas$/);
+    assert.equal(app.text('fit-steps'), 'Aucun pas transmis');
+    assert.equal(app.text('nolatr-steps'), 'Aucun pas transmis');
+    assert.match(app.text('steps-status'), /pas sous le nom/);
+});
+
+test('un échec NOLATR ne masque ni le total Android ni les pas Fit et le total ne les additionne pas', t => {
+    const app = openApp(t, {readSteps: (_day, _interactive, reply) => reply({
+        status: 'done', fit: 5000, nolatr: null, total: 4800, fitStatus: 'done', nolatrStatus: 'error'
+    })});
+    assert.match(app.text('steps-total'), /^4\s800 pas$/);
+    assert.match(app.text('fit-steps'), /^5\s000 pas$/);
+    assert.equal(app.text('nolatr-steps'), 'Lecture impossible');
+});
+
+test('explique la limite de lecture des pesées sans effacer une pesée déjà enregistrée', t => {
+    const data = {...structuredClone(oldState), withingsStatus: 'empty', withingsHistory: false,
+        withingsWeights: {last: {id: 'last', day: today, time: Date.UTC(2026,10,7,8), kg: 75}}};
+    let notify;
+    const app = openApp(t, {data, withings: true, readWithings: callback => { notify = callback; }});
+    app.click('settings-button');
+    app.click('withings-diagnostic');
+    data.withingsStatus = 'empty';
+    notify();
+    assert.match(app.text('withings-diagnostic-result'), /30 derniers jours/);
+    assert.match(app.text('withings-diagnostic-history'), /1 pesée enregistrée/);
 });
