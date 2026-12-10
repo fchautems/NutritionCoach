@@ -29,7 +29,7 @@ class WeightPrototypeTest(unittest.TestCase):
         self.assertEqual(weights[-1].kg, Decimal("72.500"))
         self.assertEqual(cursor, 190)
         self.assertEqual(self.calls[0][0], "https://wbsapi.withings.net/measure")
-        self.assertEqual(self.calls[0][1]["meastype"], 1)
+        self.assertEqual(self.calls[0][1]["meastypes"], "1")
         self.assertEqual(self.calls[1][1]["offset"], 99)
 
     def test_incremental_replaces_revision_and_deduplicates_overlap(self):

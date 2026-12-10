@@ -52,7 +52,7 @@ def _weights(body):
 
 def fetch_weights(request, *, cursor=None, start=None, end=None, max_pages=250):
     """Return a complete batch and cursor; use the cursor only after durable local merge."""
-    params = {"action": "getmeas", "meastype": 1, "category": 1}
+    params = {"action": "getmeas", "meastypes": "1", "category": 1}
     if cursor is not None:
         if start is not None or end is not None:
             raise ValueError("An incremental read cannot use a date range")
